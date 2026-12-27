@@ -9,6 +9,8 @@
 `library-guard` scans MP3 (ID3v2.3 / v2.4) and FLAC (Vorbis comments), shows exactly what would change, and applies tag fixes **atomically** — without touching audio, cover art, lyrics, seek tables, or unknown metadata blocks.
 
 > **Written in Blood, literally.** The whole product — ID3/FLAC codecs, normalization rules, CLI, tests, and native GUI — is Blood 0.0.23 code. It was built by AI agents in about 1.5 hours as a real-world test of Blood's standard library, ownership/effects model, and native `pkg/ui` toolkit. Independent review passes found and fixed 4 defects; stress runs covered 25,216 property cases with zero failures.
+>
+> After building it: **[a candid review of Blood 0.0.23](docs/blood-review.md)** (Russian) — what worked, what broke, and where the pre-alpha edges are.
 
 ![library-guard native GUI](docs/gui/01-main-real-library.png)
 
@@ -166,6 +168,7 @@ library-guard/
 
 ## Documentation
 
+- [docs/blood-review.md](docs/blood-review.md) — honest review of Blood 0.0.23 after building this project (Russian): strengths, bugs, tooling gotchas, verdict, wishlist.
 - [docs/mvp-spec.md](docs/mvp-spec.md) — MP3 rules, canonical MB album id formula, library measurements (initial scope).
 - [docs/flac-spec.md](docs/flac-spec.md) — FLAC metadata structure, rules, byte-level rebuild/verify algorithm, fixtures.
 - [docs/review-core.md](docs/review-core.md) — independent core review: defects found/fixed, edge cases, residual risks.
