@@ -1,0 +1,102 @@
+namespace library_guard
+
+test "mb_album_id vectors from spec" {
+    assert mb_album_id("Bladee", "GLUEE") == "9f64390d-51e0-316b-018d-8a09ff14ce3a"
+    assert mb_album_id("  Bladee ", " GLUEE ") == "9f64390d-51e0-316b-018d-8a09ff14ce3a"
+    assert mb_album_id("Платина", "Король") == "4329dac5-22c0-f683-c3c7-299521175a42"
+    assert mb_album_id(r"$uicideboy$", "Singles") == "dc66ac99-a1a5-4730-2e8c-67edd27a4ab1"
+    assert mb_album_id("Tyler, The Creator", "CHROMAKOPIA") == "e474c590-245d-3dd4-70e9-9e78958d7aef"
+    assert mb_album_id("KURT92", "ПЯТЬ ЦИФР НА ДВОИХ") == "d529ef50-a17e-a88d-94a9-e02b74662075"
+    let id = mb_album_id("OG Buda", "FREERIO 3")
+    assert id.len() == 36 && id.byte(8) == 45u8 && id.byte(13) == 45u8 && id.byte(18) == 45u8 && id.byte(23) == 45u8
+    assert mb_album_id("OG Buda", "FREERIO 3") == id
+    assert mb_album_id("og buda", "freerio 3") == id
+}
+
+test "clean_meta strips SpotubeDL NUL and whitespace" {
+    assert clean_meta("Artist - SpotubeDL.com") == "Artist"
+    assert clean_meta("  Artist  ") == "Artist"
+    assert clean_meta("A\u{0000}B") == "AB"
+    assert clean_meta("Song - SpotubeDL.com  ") == "Song"
+    assert clean_meta("SpotubeDL.com") == ""
+    assert clean_meta("Artist") == "Artist"
+}
+
+test "normalize_artist splits slash semicolon and feat" {
+    assert normalize_artist("i61/tuborosho") == "i61 / tuborosho"
+    assert normalize_artist("AC/DC") == "AC/DC"
+    assert normalize_artist("OG Buda feat. X") == "OG Buda / X"
+    assert normalize_artist("OG Buda ft. X") == "OG Buda / X"
+    assert normalize_artist("OG Buda featuring X") == "OG Buda / X"
+    assert normalize_artist("OG Buda FEAT X") == "OG Buda / X"
+    assert normalize_artist("A;B") == "A / B"
+    assert normalize_artist("A; B ; a") == "A / B"
+    assert normalize_artist("Tyler, The Creator") == "Tyler, The Creator"
+    assert normalize_artist("Tyler, The Creator & X") == "Tyler, The Creator & X"
+    assert normalize_artist("A x B") == "A x B"
+    assert normalize_artist("A / a / B") == "A / B"
+    assert normalize_artist("A feat. B feat. A") == "A / B"
+    assert normalize_artist("AC/DC feat. X") == "AC/DC / X"
+    assert normalize_artist("AC/DC/AC/DC") == "AC/DC"
+    assert normalize_artist("  A  /  B  ") == "A / B"
+    assert normalize_artist("soft feat.ware") == "soft feat.ware"
+    assert normalize_artist("A soft feat") == "A soft feat"
+    assert normalize_artist("A - SpotubeDL.com") == "A"
+}
+
+test "parse_leading_title and filename recovery" {
+    let p = parse_leading_title("1111. Сайфер")
+    assert p.matched && p.digits == "1111" && p.rest == "Сайфер"
+    let q = parse_leading_title("7. 404Error")
+    assert q.matched && q.digits == "7" && q.rest == "404Error"
+    assert !parse_leading_title("404Error").matched
+    assert !parse_leading_title("7.").matched
+    assert !parse_leading_title("7. ").matched
+    assert recover_title_from_filename("8. Boulevard Depo - Sitkom.mp3") == "Sitkom"
+    assert recover_title_from_filename("02. Сайфер.mp3") == "Сайфер"
+    assert recover_title_from_filename("Artist - Title.mp3") == "Title"
+    assert recover_title_from_filename("Plain.mp3") == "Plain"
+    assert recover_title_from_filename("8. .mp3") == ""
+}
+
+test "extract_year and spam url" {
+    assert extract_year("2026-08-12") == "2026"
+    assert extract_year("2024") == "2024"
+    assert extract_year("xx1999yy") == "1999"
+    assert extract_year("no year") == ""
+    assert extract_year("12026") == "2026"
+    assert has_spam_url("Song [vk.com/reuploads]")
+    assert has_spam_url("VK.RU/x")
+    assert !has_spam_url("vknext.net")
+}
+
+test "path helpers" {
+    assert base_name(r"Q:\music\lib\a.mp3") == "a.mp3"
+    assert base_name("a/b/c.mp3") == "c.mp3"
+    assert file_extension_lower("a.MP3") == "mp3"
+    assert file_extension_lower("noext") == ""
+    assert file_extension_lower("a.tar.flac") == "flac"
+}
+
+test "normalize_artist idempotent property" (seed: u64, mut t: std.Tape) {
+    let n = t.uint_span(0, 24)
+    let s = t.utf8(n)
+    let once = normalize_artist(s)
+    let twice = normalize_artist(once)
+    assert once == twice
+    let cleaned = clean_meta(s)
+    assert !cleaned.contains("\u{0000}")
+    assert cleaned == std.text.trim(cleaned)
+    assert !cleaned.contains("SpotubeDL.com")
+}
+
+test "mb id shape property" (seed: u64, mut t: std.Tape) {
+    let a = t.utf8(t.uint_span(0, 30))
+    let b = t.utf8(t.uint_span(0, 30))
+    let id = mb_album_id(a, b)
+    assert id.len() == 36
+    assert id != ""
+    let l = std.text.lower(id)
+    assert id == l
+    assert mb_album_id(a, b) == id
+}

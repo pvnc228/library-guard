@@ -1,0 +1,1310 @@
+/// Drawing for the library-guard GUI prototype: warm "archive studio" palette, custom controls
+/// (no default blue widgets), virtual track list, detail panel, confirm dialog and toast.
+namespace library_guard.gui
+
+// ---------------------------------------------------------------------------
+// Palette and layout constants
+
+struct Palette {
+    bg: ui.Color
+    surface: ui.Color
+    elevated: ui.Color
+    sunken: ui.Color
+    border: ui.Color
+    border_soft: ui.Color
+    border_strong: ui.Color
+    ink: ui.Color
+    text2: ui.Color
+    muted: ui.Color
+    faint: ui.Color
+    accent: ui.Color
+    accent_hover: ui.Color
+    accent_press: ui.Color
+    accent_ink: ui.Color
+    accent_soft: ui.Color
+    accent_border: ui.Color
+    accent_text: ui.Color
+    ok: ui.Color
+    ok_soft: ui.Color
+    ok_border: ui.Color
+    warn: ui.Color
+    warn_soft: ui.Color
+    warn_border: ui.Color
+    danger: ui.Color
+    danger_soft: ui.Color
+    danger_border: ui.Color
+    scrim: ui.Color
+}
+
+priv fn rgb(hex: u32) -> ui.Color { ui.Color.from_rgb(hex, 1.0) }
+priv fn rgba(hex: u32, a: f32) -> ui.Color { ui.Color.from_rgb(hex, a) }
+
+priv fn palette() -> Palette {
+    Palette {
+        bg: rgb(0x14120F)
+        surface: rgb(0x1E1B17)
+        elevated: rgb(0x26221D)
+        sunken: rgb(0x171410)
+        border: rgb(0x332E27)
+        border_soft: rgb(0x2A251F)
+        border_strong: rgb(0x4A4135)
+        ink: rgb(0xF2ECE1)
+        text2: rgb(0xD8D0C2)
+        muted: rgb(0x9D9587)
+        faint: rgb(0x857B6C)
+        accent: rgb(0xE8A33D)
+        accent_hover: rgb(0xF2B354)
+        accent_press: rgb(0xD18F2C)
+        accent_ink: rgb(0x1B1408)
+        accent_soft: rgb(0x2A2115)
+        accent_border: rgb(0x5A4626)
+        accent_text: rgb(0xF3BB63)
+        ok: rgb(0x86D9A0)
+        ok_soft: rgb(0x1C2A21)
+        ok_border: rgb(0x2E4A3A)
+        warn: rgb(0xE8C468)
+        warn_soft: rgb(0x2B2517)
+        warn_border: rgb(0x514526)
+        danger: rgb(0xF07A6A)
+        danger_soft: rgb(0x2E1E1A)
+        danger_border: rgb(0x553029)
+        scrim: rgba(0x080604, 0.68)
+    }
+}
+
+const ROOT_L: f32 = 22.0
+const ROOT_R: f32 = 22.0
+const ROOT_T: f32 = 16.0
+const ROOT_B: f32 = 18.0
+const HEADER_H: f32 = 44.0
+const SOURCE_H: f32 = 58.0
+const SUMMARY_H: f32 = 92.0
+const GAP: f32 = 12.0
+const DETAIL_W: f32 = 404.0
+const SPLIT_GAP: f32 = 14.0
+const TOOLBAR_H: f32 = 52.0
+const COLS_H: f32 = 24.0
+const RULE_H: f32 = 1.0
+const FOOTER_H: f32 = 28.0
+const COL_ARTIST: f32 = 156.0
+const COL_ALBUM: f32 = 118.0
+const COL_STATUS: f32 = 110.0
+const ROW_PAD_X: f32 = 12.0
+const ROW_GAP: f32 = 10.0
+
+priv fn main_height(vh: f32) -> f32 {
+    vh - ROOT_T - ROOT_B - HEADER_H - GAP - SOURCE_H - GAP - SUMMARY_H - GAP
+}
+
+priv fn panel_width(vw: f32) -> f32 { vw - ROOT_L - ROOT_R }
+
+priv fn list_panel_width(vw: f32) -> f32 { panel_width(vw) - SPLIT_GAP - DETAIL_W }
+
+priv fn list_height(vh: f32) -> f32 {
+    main_height(vh) - TOOLBAR_H - COLS_H - RULE_H - FOOTER_H
+}
+
+priv fn list_title_width(vw: f32) -> f32 {
+    let raw = list_panel_width(vw) - ROW_PAD_X * 2.0 - ROW_GAP * 4.0 - 3.0 - COL_ARTIST - COL_ALBUM - COL_STATUS - 4.0
+    if raw < 60.0 { 60.0 } else { raw }
+}
+
+// ---------------------------------------------------------------------------
+// Small widgets
+
+@derive(Copy, Eq) enum BtnKind { Primary, Secondary, Ghost }
+
+/// Square borderless button for small glyphs (search clear, toast close): zero padding so the glyph fits.
+priv fn mini_btn<Msg>(mut v: ui.View<Msg>, key: str, label: str, side: f32, pt: f32, p: Palette, move msg: Msg) {
+    let font = ui.Font.aligned(pt, ui.FACE_MEDIUM, .Center)
+    let id = v.scope_id().child(key)
+    let st = v.style(ui.Style {
+        font: font
+        bg: .Some(ui.Color.clear())
+        hover_bg: .Some(rgb(0x322C25))
+        pressed_bg: .Some(rgb(0x28231D))
+        color: .Some(p.muted)
+        hover_color: .Some(p.ink)
+        pressed_color: .Some(p.ink)
+        radius: 8.0
+        pad: ui.Insets.xy(0.0, 0.0)
+        focus_for: id
+    })
+    v.button_box(key, label, .Fixed { pt: side }, .Fixed { pt: side }, st, move msg)
+}
+
+priv fn fit_text<Msg>(mut v: ui.View<Msg>, text: str, font: ui.Font, max_w: f32) -> str {
+    if text.len() == 0u64 || max_w <= 0.0 { return "" }
+    if v.measure_text(text, font) <= max_w { return text.clone() }
+    let ell = "…"
+    let lo: u64 = 0u64
+    let hi = text.len()
+    loop {
+        if hi <= lo + 1u64 { break }
+        let mid = lo + (hi - lo) / 2u64
+        let cut = text.floor_char_boundary(mid)
+        if cut <= lo { break }
+        let cand = "${text[0u64..cut]}${ell}"
+        if v.measure_text(cand, font) <= max_w { lo = cut } else { hi = cut }
+    }
+    if lo == 0u64 { return ell.clone() }
+    "${text[0u64..lo]}${ell}"
+}
+
+priv fn btn<Msg>(mut v: ui.View<Msg>, key: str, label: str, kind: BtnKind, w: ui.Sizing, h: f32, enabled: bool, p: Palette, move msg: Msg) {
+    let font = ui.Font.aligned(13.5, ui.FACE_SEMIBOLD, .Center)
+    let id = v.scope_id().child(key)
+    if !enabled {
+        let _ = move msg
+        let st = v.style(ui.Style {
+            bg: .Some(rgb(0x211D18))
+            border_w: 1.0
+            border: .Some(p.border)
+            radius: 10.0
+            pad: ui.Insets.xy(12.0, 0.0)
+        })
+        v.row(key, ui.Box { w: w, h: .Fixed { pt: h }, style: st, align: .Center, justify: .Center }, |mut v| {
+            v.describe(ui.DISABLED, "")
+            let text_st = v.style(ui.Style { font: font, color: .Some(p.faint) })
+            v.text_box("label", label, .Fill, .Hug, text_st)
+        })
+        return
+    }
+    let st = match kind {
+        BtnKind.Primary => v.style(ui.Style {
+            font: font
+            bg: .Some(p.accent)
+            hover_bg: .Some(p.accent_hover)
+            pressed_bg: .Some(p.accent_press)
+            color: .Some(p.accent_ink)
+            hover_color: .Some(p.accent_ink)
+            pressed_color: .Some(p.accent_ink)
+            radius: 10.0
+            pad: ui.Insets.xy(14.0, 0.0)
+            focus_for: id
+        })
+        BtnKind.Secondary => v.style(ui.Style {
+            font: font
+            bg: .Some(rgb(0x322D26))
+            hover_bg: .Some(rgb(0x3C362E))
+            pressed_bg: .Some(rgb(0x2A251F))
+            color: .Some(p.ink)
+            hover_color: .Some(p.ink)
+            pressed_color: .Some(p.ink)
+            border_w: 1.0
+            border: .Some(p.border_strong)
+            hover_border: .Some(rgb(0x5C5244))
+            pressed_border: .Some(p.border_strong)
+            radius: 10.0
+            pad: ui.Insets.xy(14.0, 0.0)
+            focus_for: id
+        })
+        BtnKind.Ghost => v.style(ui.Style {
+            font: font
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(rgb(0x26221D))
+            pressed_bg: .Some(rgb(0x2C2720))
+            color: .Some(p.muted)
+            hover_color: .Some(p.ink)
+            pressed_color: .Some(p.ink)
+            radius: 10.0
+            pad: ui.Insets.xy(14.0, 0.0)
+            focus_for: id
+        })
+    }
+    v.button_box(key, label, w, .Fixed { pt: h }, st, move msg)
+}
+
+priv fn chip<Msg>(mut v: ui.View<Msg>, key: str, label: str, fg: ui.Color, bg: ui.Color, border: ui.Color, pt: f32, mono: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(border)
+        radius: 7.0
+        pad: ui.Insets.xy(9.0, 3.0)
+    })
+    let font = if mono { ui.Font.sized(pt, ui.FACE_MONO) } else { ui.Font.sized(pt, ui.FACE_MEDIUM) }
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
+        let text_st = v.style(ui.Style { font: font, color: .Some(fg) })
+        v.text("label", label, text_st)
+    })
+}
+
+priv fn hline<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color) })
+    v.rect(key, ui.Box { w: .Fill, h: .Fixed { pt: 1.0 }, style: st })
+}
+
+priv fn caption<Msg>(mut v: ui.View<Msg>, key: str, text: str, color: ui.Color, pt: f32) {
+    let st = v.style(ui.Style { font: ui.Font.sized(pt, ui.FACE_SEMIBOLD), color: .Some(color) })
+    v.text(key, text, st)
+}
+
+/// Colored dot wrapped in an 8pt column so it aligns with the first line of wrapped text.
+priv fn bullet<Msg>(mut v: ui.View<Msg>, key: str, color: ui.Color) {
+    v.col(key, ui.Box { w: .Fixed(8.0), h: .Hug }, |mut v| {
+        v.spacer("gap", .Fill, .Fixed(6.0))
+        let st = v.style(ui.Style { bg: .Some(color), corners: .Capsule })
+        v.rect("dot", ui.Box { w: .Fixed(6.0), h: .Fixed(6.0), style: st })
+    })
+}
+
+priv fn track_status_color(t: library_guard.TrackReport, p: Palette) -> ui.Color {
+    if t.status == "fixable" { return p.accent }
+    if t.status == "unreadable" { return p.danger }
+    if t.status == "no_id3" { return p.warn }
+    if t.status == "unsupported" { return rgb(0x6A6258) }
+    if t.warnings.len() > 0u64 { return p.warn }
+    rgb(0x4F7F61)
+}
+
+/// (foreground, background, border) for a status chip.
+priv fn status_chip_colors(t: library_guard.TrackReport, p: Palette) -> (ui.Color, ui.Color, ui.Color) {
+    if t.status == "fixable" { return (p.accent_text, rgb(0x352A17), p.accent_border) }
+    if t.status == "unreadable" { return (p.danger, p.danger_soft, p.danger_border) }
+    if t.status == "no_id3" { return (p.warn, p.warn_soft, p.warn_border) }
+    if t.status == "unsupported" { return (p.muted, p.elevated, p.border_strong) }
+    if t.warnings.len() > 0u64 { return (p.warn, p.warn_soft, p.warn_border) }
+    (p.ok, p.ok_soft, p.ok_border)
+}
+
+// ---------------------------------------------------------------------------
+// Root
+
+pub fn draw(s: App, mut v: ui.View<Msg>) {
+    let p = palette()
+    let vw = v.width()
+    let vh = v.height()
+    let root_st = v.style(ui.Style { bg: .Some(p.bg) })
+    let frame_st = v.style(ui.Style {
+        pad: ui.Insets { left: ROOT_L, top: ROOT_T, right: ROOT_R, bottom: ROOT_B }
+    })
+    // Root is a stack so overlay children (toast, dialog) cover the whole window instead of
+    // taking a slot below the base column.
+    v.stack("root", ui.Box { style: root_st, w: .Fill, h: .Fill }, |mut v| {
+        v.col("frame", ui.Box { style: frame_st, w: .Fill, h: .Fill, gap: GAP }, |mut v| {
+            header(s, mut v, p, vw)
+            source_bar(s, mut v, p)
+            match s.mode {
+                Mode.Empty => empty_view(s, mut v, p, vh)
+                Mode.Scanning => scanning_view(s, mut v, p, vw, vh)
+                Mode.Error => error_view(s, mut v, p, vh)
+                Mode.Ready => {
+                    summary(s, mut v, p, vw)
+                    main_split(s, mut v, p, vw, vh)
+                }
+            }
+            if s.dialog is Dialog.Closed {
+                v.key(ui.KeyIn.F { n: 5u8 }, ui.Mods {}, .Scan)
+                v.key(ui.KeyIn.Enter, ui.Mods {}, .Scan)
+            }
+        })
+        if s.toast is .Some(_) { toast_view(s, mut v, p) }
+        if s.dialog != Dialog.Closed { confirm_dialog(s, mut v, p) }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Header + source bar
+
+priv fn header(s: App, mut v: ui.View<Msg>, p: Palette, vw: f32) {
+    v.row("header", ui.Box { w: .Fill, h: .Fixed { pt: HEADER_H }, align: .Center, gap: 12.0 }, |mut v| {
+        // Audio-bar logo mark
+        let logo_st = v.style(ui.Style { bg: .Some(p.accent), radius: 10.0 })
+        let bar_st = v.style(ui.Style { bg: .Some(p.accent_ink), corners: .Capsule })
+        v.row("logo", ui.Box { w: .Fixed(34.0), h: .Fixed(34.0), style: logo_st, align: .Center, justify: .Center, gap: 3.0 }, |mut v| {
+            v.decorative()
+            v.rect("b1", ui.Box { w: .Fixed(3.5), h: .Fixed(10.0), style: bar_st })
+            v.rect("b2", ui.Box { w: .Fixed(3.5), h: .Fixed(18.0), style: bar_st })
+            v.rect("b3", ui.Box { w: .Fixed(3.5), h: .Fixed(13.0), style: bar_st })
+        })
+        v.col("brand", ui.Box { w: .Hug, h: .Hug, gap: 0.0 }, |mut v| {
+            let title_st = v.style(ui.Style { font: ui.Font.sized(23.0, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+            v.text("title", "library-guard", title_st)
+            let sub_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_REGULAR), color: .Some(p.muted) })
+            v.text("subtitle", "Аудит тегов MP3 и FLAC · безопасная нормализация", sub_st)
+        })
+        v.space()
+        let (status_text, dot_color): (str, ui.Color) = match s.mode {
+            Mode.Empty => ("Не просканировано", p.faint)
+            Mode.Scanning => ("Сканирование…", p.accent)
+            Mode.Error => ("Ошибка", p.danger)
+            Mode.Ready => if s.applied_once { ("Применено", p.ok) } else { ("Готово", p.ok) }
+        }
+        let pill_st = v.style(ui.Style {
+            bg: .Some(p.surface)
+            border_w: 1.0
+            border: .Some(p.border)
+            radius: 20.0
+            corners: .Capsule
+            pad: ui.Insets.xy(12.0, 6.0)
+        })
+        v.row("state_pill", ui.Box { style: pill_st, w: .Hug, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            let dot_st = v.style(ui.Style { bg: .Some(dot_color), corners: .Capsule })
+            v.rect("dot", ui.Box { w: .Fixed(7.0), h: .Fixed(7.0), style: dot_st })
+            let st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MEDIUM), color: .Some(p.text2) })
+            v.text("label", status_text, st)
+        })
+        let _ = vw
+    })
+}
+
+priv fn source_bar(s: App, mut v: ui.View<Msg>, p: Palette) {
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 12.0
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 10.0 }
+    })
+    v.row("source", ui.Box { w: .Fill, h: .Fixed { pt: SOURCE_H }, style: card_st, align: .Center, gap: 10.0 }, |mut v| {
+        let cap_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p.faint) })
+        v.text("path_caption", "ПАПКА", cap_st)
+        let fid = v.scope_id().child("path")
+        let field_st = v.style(ui.Style {
+            bg: .Some(p.sunken)
+            border_w: 1.0
+            border: .Some(p.border_soft)
+            hover_border: .Some(p.border_strong)
+            pressed_border: .Some(p.accent_border)
+            radius: 9.0
+            pad: ui.Insets.xy(12.0, 8.0)
+            focus_for: fid
+        })
+        let spec = ui.FieldSpec {
+            w: .Fill
+            h: .Fixed { pt: 36.0 }
+            font: .Some(ui.Font.sized(12.5, ui.FACE_MONO))
+            style: field_st
+        }
+        v.field("path", "Путь к библиотеке", s.path, spec, |move value| .PathChanged { value: move value })
+        let scanning = s.mode is Mode.Scanning
+        let label = if scanning { "Сканирую…" } else { "Сканировать" }
+        btn(mut v, "scan", label, BtnKind.Primary, .Fixed { pt: 136.0 }, 36.0, !scanning, p, .Scan)
+        let kbd_st = v.style(ui.Style {
+            bg: .Some(p.sunken)
+            border_w: 1.0
+            border: .Some(p.border)
+            radius: 6.0
+            pad: ui.Insets.xy(7.0, 4.0)
+        })
+        v.row("kbd", ui.Box { style: kbd_st, w: .Hug, h: .Hug, align: .Center }, |mut v| {
+            let st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_MONO), color: .Some(p.muted) })
+            v.text("label", "F5", st)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Ready: summary strip
+
+priv fn metric_card(mut v: ui.View<Msg>, key: str, caption_text: str, value: str, sub: str, w: f32, num_color: ui.Color, cap_color: ui.Color, accent: bool, on: bool, tab: Tab, p: Palette) {
+    let st = if accent {
+        v.style(ui.Style {
+            bg: .Some(p.accent_soft)
+            hover_bg: .Some(if on { rgb(0x33291A) } else { p.accent_soft })
+            pressed_bg: .Some(rgb(0x2A2114))
+            border_w: 1.0
+            border: .Some(p.accent_border)
+            hover_border: .Some(if on { p.accent } else { p.accent_border })
+            pressed_border: .Some(p.accent)
+            radius: 13.0
+            pad: ui.Insets { left: 16.0, right: 16.0, top: 11.0, bottom: 11.0 }
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.surface)
+            hover_bg: .Some(if on { rgb(0x26221D) } else { p.surface })
+            border_w: 1.0
+            border: .Some(p.border)
+            hover_border: .Some(if on { p.border_strong } else { p.border })
+            radius: 13.0
+            pad: ui.Insets { left: 16.0, right: 16.0, top: 11.0, bottom: 11.0 }
+        })
+    }
+    v.col(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: SUMMARY_H }, gap: 0.0, style: st }, |mut v| {
+        if on { v.on_click(Msg.SetTab { tab: tab }) }
+        let cap_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MEDIUM), color: .Some(cap_color) })
+        v.text("caption", caption_text, cap_st)
+        let num_st = v.style(ui.Style { font: ui.Font.sized(27.0, ui.FACE_SEMIBOLD), color: .Some(num_color) })
+        v.text("value", value, num_st)
+        let sub_font = ui.Font.sized(11.5, ui.FACE_REGULAR)
+        let sub_st = v.style(ui.Style { font: sub_font, color: .Some(if accent { rgb(0xC9B48C) } else { p.muted }) })
+        v.text("sub", fit_text(mut v, sub, sub_font, w - 32.0), sub_st)
+    })
+}
+
+priv fn summary(s: App, mut v: ui.View<Msg>, p: Palette, vw: f32) {
+    let c = s.counts
+    let cw = (panel_width(vw) - 4.0 * 12.0) / 5.0
+    let fix_sub = if c.fixable_changes > 0u64 {
+        "${c.fixable_changes} ${changes_word(c.fixable_changes)} в ${c.fixable} ${files_in_word(c.fixable)}"
+    } else {
+        "правок не требуется"
+    }
+    let fix_open = c.fixable > 0u64
+    let fix_num = if fix_open { p.accent_text } else { p.ok }
+    let fix_cap = if fix_open { p.accent_text } else { p.muted }
+    let warn_sub = if c.top_warning.len() > 0u64 && c.top_warning_count > 0u64 {
+        "чаще всего — ${warning_short(c.top_warning)} · ${format_u64(c.top_warning_count)}"
+    } else {
+        "замечаний нет"
+    }
+    let broken_sub = if c.unreadable == c.broken {
+        "нечитаемые файлы"
+    } else {
+        "битые и проблемные"
+    }
+    v.row("summary", ui.Box { w: .Fill, h: .Fixed { pt: SUMMARY_H }, gap: 12.0 }, |mut v| {
+        metric_card(mut v, "card_mp3", "Треков проверено", format_u64(c.total), "${format_u64(c.readable_mp3)} MP3 · ${format_u64(c.readable_flac)} FLAC", cw, p.ink, p.muted, false, false, Tab.All, p)
+        metric_card(mut v, "card_ok", "В порядке", format_u64(c.ok), "${format_u64(c.warnings)} с замечаниями", cw, p.ok, p.muted, false, false, Tab.All, p)
+        metric_card(mut v, "card_fixable", "Можно исправить", format_u64(c.fixable), fix_sub, cw, fix_num, fix_cap, fix_open, fix_open, Tab.Fixable, p)
+        metric_card(mut v, "card_warn", "Предупреждения", format_u64(c.warnings), warn_sub, cw, p.warn, p.muted, false, c.warnings > 0u64, Tab.Warnings, p)
+        metric_card(mut v, "card_broken", "Битые", format_u64(c.broken), broken_sub, cw, p.danger, p.muted, false, c.broken > 0u64, Tab.Broken, p)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Ready: main split (list + detail)
+
+priv fn main_split(s: App, mut v: ui.View<Msg>, p: Palette, vw: f32, vh: f32) {
+    let mh = main_height(vh)
+    v.row("main", ui.Box { w: .Fill, h: .Fixed { pt: mh }, gap: SPLIT_GAP }, |mut v| {
+        list_panel(s, mut v, p, vw, vh)
+        detail_panel(s, mut v, p, mh)
+    })
+}
+
+priv fn tab_button(mut v: ui.View<Msg>, key: str, tab: Tab, s: App, p: Palette) {
+    let active = s.tab == tab
+    let label = "${tab_title(tab)} (${format_u64(tab_count(tab, s.counts))})"
+    let font = ui.Font.aligned(11.5, ui.FACE_MEDIUM, .Center)
+    let id = v.scope_id().child(key)
+    let st = if active {
+        v.style(ui.Style {
+            font: font
+            bg: .Some(rgb(0x33291A))
+            hover_bg: .Some(rgb(0x3B2F1D))
+            pressed_bg: .Some(rgb(0x2C2417))
+            color: .Some(p.accent_text)
+            hover_color: .Some(p.accent_text)
+            pressed_color: .Some(p.accent_text)
+            border_w: 1.0
+            border: .Some(p.accent_border)
+            radius: 9.0
+            pad: ui.Insets.xy(8.0, 0.0)
+            focus_for: id
+        })
+    } else {
+        v.style(ui.Style {
+            font: font
+            bg: .Some(ui.Color.clear())
+            hover_bg: .Some(rgb(0x26221D))
+            pressed_bg: .Some(rgb(0x2B261F))
+            color: .Some(p.muted)
+            hover_color: .Some(p.ink)
+            pressed_color: .Some(p.ink)
+            radius: 9.0
+            pad: ui.Insets.xy(8.0, 0.0)
+            focus_for: id
+        })
+    }
+    v.button_box(key, label, .Hug, .Fixed { pt: 28.0 }, st, .SetTab { tab: tab })
+}
+
+
+priv fn list_panel(s: App, mut v: ui.View<Msg>, p: Palette, vw: f32, vh: f32) {
+    let lw = list_panel_width(vw)
+    let lh = list_height(vh)
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 13.0
+        clip_children: true
+    })
+    v.col("list_panel", ui.Box { w: .Fill, h: .Fill, gap: 0.0, style: panel_st }, |mut v| {
+        // Toolbar: filter tabs + search
+        v.row("toolbar", ui.Box { w: .Fill, h: .Fixed { pt: TOOLBAR_H }, align: .Center, gap: 10.0, style: v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 9.0, bottom: 9.0 } }) }, |mut v| {
+            let tabs_st = v.style(ui.Style {
+                bg: .Some(p.sunken)
+                border_w: 1.0
+                border: .Some(p.border_soft)
+                radius: 11.0
+                pad: ui.Insets.all(2.0)
+            })
+            v.row("tabs", ui.Box { style: tabs_st, w: .Hug, h: .Hug, align: .Center, gap: 2.0 }, |mut v| {
+                tab_button(mut v, "tab_all", Tab.All, s, p)
+                tab_button(mut v, "tab_fix", Tab.Fixable, s, p)
+                tab_button(mut v, "tab_warn", Tab.Warnings, s, p)
+                tab_button(mut v, "tab_broken", Tab.Broken, s, p)
+            })
+            let qcap_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p.faint) })
+            v.text("search_caption", "ПОИСК", qcap_st)
+            let sid = v.scope_id().child("search")
+            let search_st = v.style(ui.Style {
+                bg: .Some(p.sunken)
+                border_w: 1.0
+                border: .Some(p.border_soft)
+                hover_border: .Some(p.border_strong)
+                pressed_border: .Some(p.accent_border)
+                radius: 9.0
+                pad: ui.Insets.xy(10.0, 7.0)
+                focus_for: sid
+            })
+            let spec = ui.FieldSpec {
+                w: .Fill
+                h: .Fixed { pt: 34.0 }
+                font: .Some(ui.Font.sized(12.5, ui.FACE_REGULAR))
+                style: search_st
+            }
+            v.field("search", "Поиск по трекам", s.query, spec, |move value| .QueryChanged { value: move value })
+            if s.query.len() > 0u64 {
+                mini_btn(mut v, "clear_query", "×", 28.0, 16.0, p, .ClearQuery)
+            }
+        })
+        // Column captions
+        v.row("columns", ui.Box { w: .Fill, h: .Fixed { pt: COLS_H }, align: .Center, gap: ROW_GAP, style: v.style(ui.Style { pad: ui.Insets { left: 12.0, right: 12.0, top: 2.0, bottom: 4.0 } }) }, |mut v| {
+            v.decorative()
+            v.spacer("c_bar", .Fixed(3.0), .Fixed(1.0))
+            let cst = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p.faint) })
+            v.text_box("c_title", "НАЗВАНИЕ", .Fill, .Hug, cst)
+            v.text_box("c_artist", "ИСПОЛНИТЕЛЬ", .Fixed { pt: COL_ARTIST }, .Hug, cst)
+            v.text_box("c_album", "АЛЬБОМ", .Fixed { pt: COL_ALBUM }, .Hug, cst)
+            v.text_box("c_status", "СТАТУС", .Fixed { pt: COL_STATUS }, .Hug, cst)
+        })
+        // Rows or empty state
+        if s.visible.len() == 0u64 {
+            v.col("rows_empty", ui.Box { w: .Fill, h: .Fixed { pt: lh }, align: .Center, justify: .Center, gap: 0.0 }, |mut v| {
+                let t_st = v.style(ui.Style { font: ui.Font.sized(16.0, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+                v.text("title", "Ничего не найдено", t_st)
+                v.spacer("g1", .Fill, .Fixed(6.0))
+                let h_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+                v.text("hint", if s.query.len() > 0u64 { "Попробуйте изменить запрос или выбрать другую вкладку" } else { "В этой вкладке пока нет треков" }, h_st)
+                v.spacer("g2", .Fill, .Fixed(14.0))
+                btn(mut v, "reset_filters", "Сбросить фильтры", BtnKind.Secondary, .Hug, 34.0, true, p, .ResetFilters)
+            })
+        } else {
+            virtual_list(s, mut v, p, lw, lh)
+        }
+        hline(mut v, "list_rule", p.border_soft)
+        // Footer
+        v.row("list_footer", ui.Box { w: .Fill, h: .Fixed { pt: FOOTER_H }, align: .Center, gap: 8.0 }, |mut v| {
+            v.row("footer_in", ui.Box { w: .Fill, h: .Fill, align: .Center, style: v.style(ui.Style { pad: ui.Insets { left: 14.0, right: 14.0, top: 0.0, bottom: 0.0 } }) }, |mut v| {
+                let shown = if s.visible.len() == s.counts.total {
+                    "В списке: ${format_u64(s.visible.len())}"
+                } else {
+                    "Найдено: ${format_u64(s.visible.len())} из ${format_u64(s.counts.total)}"
+                }
+                let left_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+                v.text("footer_count", shown, left_st)
+                v.space()
+                let (right_text, right_color) = if s.applied_once {
+                    ("Правки применены", p.ok)
+                } else {
+                    ("Колесо мыши — прокрутка списка", p.faint)
+                }
+                let right_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(right_color) })
+                v.text("footer_hint", right_text, right_st)
+            })
+        })
+    })
+}
+
+priv fn virtual_list(s: App, mut v: ui.View<Msg>, p: Palette, lw: f32, lh: f32) {
+    let rows_n = s.visible.len()
+    let scroll = clamped_scroll(s, lh)
+    let heights: Vec<i64> = Vec.filled<i64>(rows_n, ui.engine.units(ROW_H))
+    let heads: Vec<bool> = Vec.filled<bool>(rows_n, false)
+    let vl = ui.VList.from(rows_n, 0u64, heights, heads, lh, 48.0)
+    let _ = vl.scroll_to(ui.engine.units(scroll))
+    let at = vl.shown()
+    let title_w = list_title_width(vw_from_panel(lw))
+    let has_sel = s.selected is .Some(_)
+    let selected_id = match s.selected { .Some(id) => id, .None => 18446744073709551615u64 }
+    let lbox = ui.Box { w: .Fill, h: .Fixed { pt: lh } }
+    v.list("rows", lbox, at, |mut v| {
+        for i in at.first..at.end {
+            if i < s.visible.len() {
+                let ti = s.visible[i]
+                let t = s.tracks[ti]
+                list_row(mut v, i, ti, t, has_sel && ti == selected_id, p, title_w)
+            }
+        }
+    })
+    v.on_input(|move e| match e.kind {
+        .Wheel { dy, .. } => .Send(.ListScroll { dy: dy }),
+        _ => .Pass
+    })
+}
+
+/// list_title_width expects the window width; recover it from the list panel width.
+priv fn vw_from_panel(lw: f32) -> f32 { lw + SPLIT_GAP + DETAIL_W + ROOT_L + ROOT_R }
+
+priv fn list_row(mut v: ui.View<Msg>, vis_ix: u64, track_ix: u64, t: library_guard.TrackReport, selected: bool, p: Palette, title_w: f32) {
+    let row_st = if selected {
+        v.style(ui.Style {
+            bg: .Some(rgb(0x2C2418))
+            hover_bg: .Some(rgb(0x31291B))
+            pressed_bg: .Some(rgb(0x2A2216))
+            pad: ui.Insets { left: ROW_PAD_X, right: ROW_PAD_X, top: 0.0, bottom: 0.0 }
+        })
+    } else {
+        v.style(ui.Style {
+            bg: .Some(p.surface)
+            hover_bg: .Some(rgb(0x25211C))
+            pressed_bg: .Some(rgb(0x2A251F))
+            pad: ui.Insets { left: ROW_PAD_X, right: ROW_PAD_X, top: 0.0, bottom: 0.0 }
+        })
+    }
+    let bar_color = if selected { p.accent } else { track_status_color(t, p) }
+    let title_font = ui.Font.sized(13.5, ui.FACE_MEDIUM)
+    let path_font = ui.Font.sized(10.5, ui.FACE_MONO)
+    let artist_font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+    let album_font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+    v.row_ix(vis_ix, ui.Box { w: .Fill, h: .Fixed { pt: ROW_H }, gap: ROW_GAP, align: .Center, style: row_st }, |mut v| {
+        v.on_click(Msg.Select { id: track_ix })
+        let bar_st = v.style(ui.Style { bg: .Some(bar_color), corners: .Capsule })
+        v.rect("bar", ui.Box { w: .Fixed(3.0), h: .Fixed(if selected { 30.0 } else { 22.0 }), style: bar_st })
+        let has_title = t.title.len() > 0u64
+        let title_text = fit_text(mut v, display_title(t), title_font, title_w)
+        let title_st = v.style(ui.Style { font: title_font, color: .Some(if has_title { p.ink } else { p.faint }) })
+        let path_text = fit_text(mut v, t.path, path_font, title_w)
+        let path_st = v.style(ui.Style { font: path_font, color: .Some(if selected { rgb(0xB8A88F) } else { p.faint }) })
+        v.col("main", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+            v.text("title", title_text, title_st)
+            v.text("path", path_text, path_st)
+        })
+        let artist_text = fit_text(mut v, if t.artist.len() > 0u64 { t.artist } else { "—" }, artist_font, COL_ARTIST - 4.0)
+        let artist_st = v.style(ui.Style { font: artist_font, color: .Some(if t.artist.len() > 0u64 { p.text2 } else { p.faint }) })
+        v.text_box("artist", artist_text, .Fixed { pt: COL_ARTIST }, .Hug, artist_st)
+        let album_text = fit_text(mut v, if t.album.len() > 0u64 { t.album } else { "—" }, album_font, COL_ALBUM - 4.0)
+        let album_st = v.style(ui.Style { font: album_font, color: .Some(if t.album.len() > 0u64 { p.muted } else { p.faint }) })
+        v.text_box("album", album_text, .Fixed { pt: COL_ALBUM }, .Hug, album_st)
+        v.row("status", ui.Box { w: .Fixed { pt: COL_STATUS }, h: .Hug, align: .Center }, |mut v| {
+            let (fg, bg, bd) = status_chip_colors(t, p)
+            chip(mut v, "chip", track_chip(t), fg, bg, bd, 11.5, false)
+        })
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Ready: detail panel
+
+priv fn detail_panel(s: App, mut v: ui.View<Msg>, p: Palette, mh: f32) {
+    let panel_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 13.0
+        clip_children: true
+    })
+    v.col("detail_panel", ui.Box { w: .Fixed { pt: DETAIL_W }, h: .Fill, gap: 0.0, style: panel_st }, |mut v| {
+        if selected_index(s) is .Some(ix) {
+            let t = s.tracks[ix]
+            detail_head(mut v, t, p)
+            v.scroll("detail_body", ui.Box { w: .Fill, h: .Fill }, |mut v| {
+                v.col("detail_content", ui.Box { w: .Fill, h: .Hug, gap: 12.0, style: v.style(ui.Style { pad: ui.Insets { left: 18.0, right: 18.0, top: 0.0, bottom: 10.0 } }) }, |mut v| {
+                    detail_path(mut v, t, p)
+                    detail_tags(mut v, t, p)
+                    detail_changes(mut v, t, p)
+                    detail_notes(mut v, t, p)
+                })
+            })
+            hline(mut v, "detail_rule", p.border_soft)
+            detail_footer(s, mut v, p)
+        } else {
+            v.col("detail_empty", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center, gap: 8.0, pad: ui.Insets.all(28.0) }, |mut v| {
+                let ring_st = v.style(ui.Style { bg: .Some(p.elevated), radius: 18.0 })
+                v.row("ring", ui.Box { w: .Fixed(44.0), h: .Fixed(44.0), style: ring_st, align: .Center, justify: .Center }, |mut v| {
+                    v.decorative()
+                    let st = v.style(ui.Style { font: ui.Font.sized(18.0, ui.FACE_SEMIBOLD), color: .Some(p.faint) })
+                    v.text("q", "?", st)
+                })
+                v.spacer("g1", .Fill, .Fixed(4.0))
+                let t_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+                v.text("title", "Трек не выбран", t_st)
+                let h_st = v.style(ui.Style { font: ui.Font.aligned(12.5, ui.FACE_REGULAR, .Center), color: .Some(p.muted) })
+                v.text_box("hint", "Кликните по строке слева, чтобы увидеть теги и план правок", .Fill, .Hug, h_st)
+            })
+        }
+        let _ = mh
+    })
+}
+
+priv fn detail_head<Msg>(mut v: ui.View<Msg>, t: library_guard.TrackReport, p: Palette) {
+    v.col("detail_head", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: v.style(ui.Style { pad: ui.Insets { left: 18.0, right: 18.0, top: 13.0, bottom: 8.0 } }) }, |mut v| {
+        v.row("top", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            caption(mut v, "caption", "ВЫБРАННЫЙ ТРЕК", p.faint, 10.5)
+            v.space()
+            let (fg, bg, bd) = status_chip_colors(t, p)
+            chip(mut v, "status_chip", status_label(t), fg, bg, bd, 11.0, false)
+        })
+        let title_font = ui.Font.sized(17.0, ui.FACE_SEMIBOLD)
+        let title_st = v.style(ui.Style { font: title_font, color: .Some(if t.title.len() > 0u64 { p.ink } else { p.faint }) })
+        v.text("title", display_title(t), title_st)
+        let artist_font = ui.Font.sized(12.5, ui.FACE_REGULAR)
+        let artist_st = v.style(ui.Style { font: artist_font, color: .Some(if t.artist.len() > 0u64 { p.muted } else { p.faint }) })
+        v.text_box("artist", fit_text(mut v, if t.artist.len() > 0u64 { t.artist } else { "Исполнитель не указан" }, artist_font, DETAIL_W - 40.0), .Fill, .Hug, artist_st)
+    })
+}
+
+priv fn detail_path<Msg>(mut v: ui.View<Msg>, t: library_guard.TrackReport, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.sunken)
+        border_w: 1.0
+        border: .Some(p.border_soft)
+        radius: 10.0
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 8.0, bottom: 9.0 }
+    })
+    v.col("path_card", ui.Box { w: .Fill, h: .Hug, gap: 5.0, style: st }, |mut v| {
+        v.row("path_head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+            caption(mut v, "caption", "ПУТЬ К ФАЙЛУ", p.faint, 10.0)
+            v.space()
+            let fmt = format_chip(t)
+            let fmt_fg = if t.format == "flac" { p.accent_text } else { p.muted }
+            let fmt_bg = if t.format == "flac" { rgb(0x2E2517) } else { p.elevated }
+            let fmt_bd = if t.format == "flac" { p.accent_border } else { p.border }
+            chip(mut v, "version", fmt, fmt_fg, fmt_bg, fmt_bd, 10.5, true)
+        })
+        let path_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.text2) })
+        v.text("path", t.path, path_st)
+    })
+}
+
+priv fn tag_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, mono: bool, p: Palette) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start }, |mut v| {
+        bits_label(mut v, "label", label, p)
+        let empty = value.len() == 0u64 || value == "—"
+        let font = if mono { ui.Font.sized(11.0, ui.FACE_MONO) } else { ui.Font.sized(12.5, ui.FACE_REGULAR) }
+        let st = v.style(ui.Style { font: font, color: .Some(if empty { p.faint } else { p.ink }) })
+        v.text_box("value", if empty { "—" } else { value }, .Fill, .Hug, st)
+    })
+}
+
+priv fn bits_label<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette) {
+    let st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+    v.text_box(key, label, .Fixed { pt: 112.0 }, .Hug, st)
+}
+
+priv fn detail_tags<Msg>(mut v: ui.View<Msg>, t: library_guard.TrackReport, p: Palette) {
+    v.col("tags", ui.Box { w: .Fill, h: .Hug, gap: 5.0 }, |mut v| {
+        caption(mut v, "tags_caption", "ТЕГИ", p.faint, 10.5)
+        tag_row(mut v, "tag_artist", "Исполнитель", t.artist, false, p)
+        tag_row(mut v, "tag_album_artist", "Альбомный исп.", t.album_artist, false, p)
+        tag_row(mut v, "tag_album", "Альбом", t.album, false, p)
+        let year = if t.year.len() > 0u64 { t.year } else { "—" }
+        let trk = if t.track.len() > 0u64 { t.track } else { "—" }
+        let disc = if t.disc.len() > 0u64 { t.disc } else { "—" }
+        tag_row(mut v, "tag_numbers", "Год · трек · диск", "${year} · ${trk} · ${disc}", true, p)
+        tag_row(mut v, "tag_mb", "MusicBrainz Album Id", t.mb_album_id, true, p)
+    })
+}
+
+
+priv fn diff_line<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, value_color: ui.Color, p: Palette) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }, |mut v| {
+        let l_st = v.style(ui.Style { font: ui.Font.sized(10.5, ui.FACE_SEMIBOLD), color: .Some(p.faint) })
+        v.text_box("label", label, .Fixed { pt: 46.0 }, .Hug, l_st)
+        let v_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(value_color) })
+        v.text_box("value", value, .Fill, .Hug, v_st)
+    })
+}
+
+priv fn change_card<Msg>(mut v: ui.View<Msg>, key: str, c: library_guard.Change, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.sunken)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 10.0
+        pad: ui.Insets { left: 10.0, right: 10.0, top: 8.0, bottom: 9.0 }
+    })
+    let hint_font = ui.Font.sized(11.0, ui.FACE_REGULAR)
+    let hint_text = fit_text(mut v, frame_hint(c.frame), hint_font, 168.0)
+    let hint_st = v.style(ui.Style { font: hint_font, color: .Some(p.muted) })
+    v.col(key, ui.Box { w: .Fill, h: .Hug, gap: 4.0, style: st }, |mut v| {
+        v.row("frame_row", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+            chip(mut v, "frame", c.frame, p.accent_text, rgb(0x352A17), p.accent_border, 10.5, true)
+            v.text_box("hint", hint_text, .Fill, .Hug, hint_st)
+        })
+        diff_line(mut v, "before", "было", if c.before.len() > 0u64 { c.before } else { "— не задано —" }, rgb(0xD3A79D), p)
+        diff_line(mut v, "after", "станет", c.after, rgb(0xA6E0B9), p)
+    })
+}
+
+priv fn state_note<Msg>(mut v: ui.View<Msg>, key: str, title: str, hint: str, fg: ui.Color, bg: ui.Color, bd: ui.Color, p: Palette, ok_mark: bool) {
+    let st = v.style(ui.Style {
+        bg: .Some(bg)
+        border_w: 1.0
+        border: .Some(bd)
+        radius: 10.0
+        pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 10.0 }
+    })
+    let _ = p
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, style: st }, |mut v| {
+        let mark_st = v.style(ui.Style { bg: .Some(fg), corners: .Capsule })
+        v.row("mark", ui.Box { w: .Fixed(20.0), h: .Fixed(20.0), style: mark_st, align: .Center, justify: .Center }, |mut v| {
+            v.decorative()
+            let m_st = v.style(ui.Style { font: ui.Font.sized(11.0, ui.FACE_BOLD), color: .Some(rgb(0x14120F)) })
+            v.text("glyph", if ok_mark { "✓" } else { "!" }, m_st)
+        })
+        v.col("texts", ui.Box { w: .Fill, h: .Hug, gap: 1.0 }, |mut v| {
+            let t_st = v.style(ui.Style { font: ui.Font.sized(13.0, ui.FACE_SEMIBOLD), color: .Some(fg) })
+            v.text("title", title, t_st)
+            let h_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+            v.text("hint", hint, h_st)
+        })
+    })
+}
+
+priv fn detail_changes<Msg>(mut v: ui.View<Msg>, t: library_guard.TrackReport, p: Palette) {
+    if t.status == "fixable" {
+        if t.changes.len() > 0u64 {
+            v.col("changes", ui.Box { w: .Fill, h: .Hug, gap: 7.0 }, |mut v| {
+                v.row("changes_head", ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+                    caption(mut v, "caption", "БУДЕТ ИСПРАВЛЕНО", p.accent_text, 10.5)
+                    chip(mut v, "count", "${t.changes.len()}", p.accent_text, rgb(0x352A17), p.accent_border, 10.5, true)
+                })
+                for i in 0..t.changes.len() {
+                    change_card(mut v, "change_${i}", t.changes[i], p)
+                }
+            })
+        }
+    } else if t.status == "ok" {
+        let hint = if t.warnings.len() > 0u64 {
+            "Правок нет · есть предупреждения — они ниже"
+        } else {
+            "Правки тегам не требуются"
+        }
+        state_note(mut v, "state_ok", "Файл в порядке", hint, p.ok, p.ok_soft, p.ok_border, p, true)
+    } else if t.status == "unreadable" {
+        let hint = "Ядро пропустит его при применении · ${error_label(t.error)}"
+        state_note(mut v, "state_bad", "Файл не читается", hint, p.danger, p.danger_soft, p.danger_border, p, false)
+    } else if t.status == "unsupported" {
+        let hint = "Файл не будет изменён · ${error_label(t.error)}"
+        state_note(mut v, "state_skip", "Формат не поддерживается", hint, p.muted, p.elevated, p.border_strong, p, false)
+    } else if t.status == "no_id3" {
+        let hint = "Ядро не восстанавливает теги с нуля — файл только в отчёте · ${error_label(t.error)}"
+        state_note(mut v, "state_noid3", "Нет ID3v2-тега", hint, p.warn, p.warn_soft, p.warn_border, p, false)
+    }
+}
+
+priv fn note_line<Msg>(mut v: ui.View<Msg>, key: str, text: str, dot_color: ui.Color, text_color: ui.Color) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }, |mut v| {
+        bullet(mut v, "b", dot_color)
+        let st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(text_color) })
+        v.text_box("text", text, .Fill, .Hug, st)
+    })
+}
+
+priv fn detail_notes<Msg>(mut v: ui.View<Msg>, t: library_guard.TrackReport, p: Palette) {
+    if t.issues.len() > 0u64 {
+        v.col("issues", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            caption(mut v, "issues_caption", "НАЙДЕННЫЕ ПРОБЛЕМЫ", p.faint, 10.5)
+            v.spacer("g0", .Fill, .Fixed(1.0))
+            let n = t.issues.len()
+            for i in 0..n {
+                let code = t.issues[i]
+                let color = if t.status == "fixable" || t.status == "ok" { p.accent_text } else { p.danger }
+                note_line(mut v, "issue_${i}", issue_label(code), color, p.text2)
+            }
+        })
+    }
+    if t.warnings.len() > 0u64 {
+        v.col("warnings", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+            caption(mut v, "warnings_caption", "ПРЕДУПРЕЖДЕНИЯ", p.faint, 10.5)
+            v.spacer("g0", .Fill, .Fixed(1.0))
+            let n = t.warnings.len()
+            for i in 0..n {
+                let code = t.warnings[i]
+                note_line(mut v, "warning_${i}", warning_label(code), p.warn, rgb(0xCEC4B2))
+            }
+        })
+    }
+}
+
+priv fn detail_footer(s: App, mut v: ui.View<Msg>, p: Palette) {
+    v.col("detail_foot", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: v.style(ui.Style { pad: ui.Insets { left: 18.0, right: 18.0, top: 10.0, bottom: 14.0 } }) }, |mut v| {
+        let safety_text = if selection_is_flac(s) {
+            "Бэкап оригинала · аудио, обложка (PICTURE), seek-таблица и остальные комментарии не меняются"
+        } else {
+            "Бэкап оригинала · аудио, обложка (APIC) и тексты (USLT) не меняются"
+        }
+        v.row("safety", ui.Box { w: .Fill, h: .Hug, gap: 8.0, align: .Start }, |mut v| {
+            bullet(mut v, "dot", p.ok)
+            let st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+            v.text_box("text", safety_text, .Fill, .Hug, st)
+        })
+        let enabled = apply_enabled(s)
+        btn(mut v, "apply", apply_button_label(s), BtnKind.Primary, .Fill, 42.0, enabled, p, .OpenConfirm)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Ready: confirm dialog
+
+priv fn confirm_dialog(s: App, mut v: ui.View<Msg>, p: Palette) {
+    let scrim_st = v.style(ui.Style {
+        overlay: true
+        blocks_input: true
+        bg: .Some(p.scrim)
+    })
+    v.stack("dialog", ui.Box { style: scrim_st, w: .Fill, h: .Fill }, |mut v| {
+        // The full-window layer behind the panel cancels the dialog on click; the panel swallows its own clicks.
+        v.row("dialog_mid", ui.Box { w: .Fill, h: .Fill, align: .Center, justify: .Center }, |mut v| {
+            if s.dialog is Dialog.Confirm { v.on_click(Msg.CancelDialog) }
+            let panel_st = v.style(ui.Style {
+                overlay: true
+                blocks_input: true
+                bg: .Some(p.elevated)
+                border_w: 1.0
+                border: .Some(p.border_strong)
+                radius: 16.0
+                pad: ui.Insets.all(24.0)
+                shadow_blur: 36.0
+                shadow_dy: 14.0
+                shadow_alpha: 0.42
+                fade_enter: true
+            })
+            v.col("panel", ui.Box { w: .Fixed { pt: 520.0 }, h: .Hug, gap: 16.0, style: panel_st }, |mut v| {
+                v.on_click(Msg.Noop)
+                v.describe_dialog()
+                v.key(ui.KeyIn.Escape, ui.Mods {}, .CancelDialog)
+                // Head
+                v.row("head", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+                    let icon_st = v.style(ui.Style {
+                        bg: .Some(rgb(0x352A17))
+                        border_w: 1.0
+                        border: .Some(p.accent_border)
+                        radius: 12.0
+                    })
+                    v.row("icon", ui.Box { w: .Fixed(42.0), h: .Fixed(42.0), style: icon_st, align: .Center, justify: .Center }, |mut v| {
+                        v.decorative()
+                        let g_st = v.style(ui.Style { font: ui.Font.aligned(19.0, ui.FACE_BOLD, .Center), color: .Some(p.accent_text) })
+                        v.text_box("glyph", "!", .Fill, .Hug, g_st)
+                    })
+                    v.col("head_text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                        let t_st = v.style(ui.Style { font: ui.Font.sized(19.0, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+                        v.text("title", "Применить исправления?", t_st)
+                        let s_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+                        v.text("subtitle", if s.dialog is Dialog.Applying { "Записываю изменения в файлы…" } else { "Проверьте сводку перед записью — это последний шаг" }, s_st)
+                    })
+                })
+                // Summary
+                let sum_st = v.style(ui.Style {
+                    bg: .Some(p.sunken)
+                    border_w: 1.0
+                    border: .Some(p.border_soft)
+                    radius: 12.0
+                    pad: ui.Insets { left: 14.0, right: 14.0, top: 12.0, bottom: 12.0 }
+                })
+                v.col("summary", ui.Box { w: .Fill, h: .Hug, gap: 8.0, style: sum_st }, |mut v| {
+                    summary_row(mut v, "row_files", "Файлов к исправлению", "${format_u64(s.counts.fixable)}", p.ink, p)
+                    summary_row(mut v, "row_changes", "Правок тегов", "${format_u64(s.counts.fixable_changes)}", p.accent_text, p)
+                    summary_row(mut v, "row_ok", "Останутся без изменений", "${format_u64(s.counts.ok)}", p.text2, p)
+                    hline(mut v, "sum_rule", p.border_soft)
+                    v.col("backup", ui.Box { w: .Fill, h: .Hug, gap: 3.0 }, |mut v| {
+                        caption(mut v, "backup_caption", "РЕЗЕРВНАЯ КОПИЯ ОРИГИНАЛОВ", p.faint, 10.0)
+                        let backup_text = if s.backup_dir.len() > 0u64 { s.backup_dir.clone() } else { "будет создана автоматически рядом с библиотекой" }
+                        let b_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(p.accent_text) })
+                        v.text("backup_path", backup_text, b_st)
+                    })
+                })
+                // Safety note
+                let safe_st = v.style(ui.Style {
+                    bg: .Some(rgb(0x1B2620))
+                    border_w: 1.0
+                    border: .Some(p.ok_border)
+                    radius: 11.0
+                    pad: ui.Insets { left: 12.0, right: 12.0, top: 10.0, bottom: 10.0 }
+                })
+                v.row("safety", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Start, style: safe_st }, |mut v| {
+                    let mark_st = v.style(ui.Style { bg: .Some(p.ok), corners: .Capsule })
+                    v.row("mark", ui.Box { w: .Fixed(18.0), h: .Fixed(18.0), style: mark_st, align: .Center, justify: .Center }, |mut v| {
+                        v.decorative()
+                        let g_st = v.style(ui.Style { font: ui.Font.aligned(10.5, ui.FACE_BOLD, .Center), color: .Some(rgb(0x14120F)) })
+                        v.text_box("glyph", "✓", .Fill, .Hug, g_st)
+                    })
+                    v.col("safety_text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                        let t_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(p.ok) })
+                        v.text("title", "Оригиналы сохраняются, аудио не меняется", t_st)
+                        let h_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(rgb(0xB9C9BD)) })
+                        v.text("hint", "Перед заменой каждого файла создаётся резервная копия. MP3: обложка (APIC) и тексты (USLT); FLAC: обложка (PICTURE), seek-таблица и остальные комментарии — остаются байт-в-байт.", h_st)
+                    })
+                })
+                // Actions
+                let applying = s.dialog is Dialog.Applying
+                v.row("actions", ui.Box { w: .Fill, h: .Hug, gap: 10.0, align: .Center, justify: .End }, |mut v| {
+                    btn(mut v, "cancel", "Отмена", BtnKind.Secondary, .Fixed { pt: 132.0 }, 40.0, !applying, p, .CancelDialog)
+                    let cw = if applying { 168.0 } else { 212.0 }
+                    btn(mut v, "confirm", confirm_label(s), BtnKind.Primary, .Fixed { pt: cw }, 40.0, !applying, p, .ConfirmApply)
+                })
+            })
+        })
+    })
+}
+
+priv fn summary_row<Msg>(mut v: ui.View<Msg>, key: str, label: str, value: str, value_color: ui.Color, p: Palette) {
+    v.row(key, ui.Box { w: .Fill, h: .Hug, align: .Center, gap: 8.0 }, |mut v| {
+        let l_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+        v.text_box("label", label, .Fill, .Hug, l_st)
+        let v_st = v.style(ui.Style { font: ui.Font.sized(15.0, ui.FACE_SEMIBOLD), color: .Some(value_color) })
+        v.text("value", value, v_st)
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Ready: toast
+
+priv fn toast_view(s: App, mut v: ui.View<Msg>, p: Palette) {
+    if s.toast is .Some(t) {
+        let ok = t.tone is ToastTone.Ok
+        let fg = if ok { p.ok } else { p.danger }
+        let bg = if ok { rgb(0x1E2A23) } else { rgb(0x2E1E1A) }
+        let bd = if ok { p.ok_border } else { p.danger_border }
+        let layer_st = v.style(ui.Style {
+            overlay: true
+            blocks_input: false
+            bg: .Some(ui.Color.clear())
+            pad: ui.Insets { left: ROOT_L, right: ROOT_R, top: ROOT_T, bottom: ROOT_B }
+        })
+        v.stack("toast", ui.Box { style: layer_st, w: .Fill, h: .Fill }, |mut v| {
+            v.col("toast_layer", ui.Box { w: .Fill, h: .Fill, justify: .End, align: .End }, |mut v| {
+                let card_st = v.style(ui.Style {
+                    overlay: true
+                    blocks_input: true
+                    bg: .Some(bg)
+                    border_w: 1.0
+                    border: .Some(bd)
+                    radius: 13.0
+                    pad: ui.Insets { left: 14.0, right: 12.0, top: 12.0, bottom: 12.0 }
+                    shadow_blur: 28.0
+                    shadow_dy: 10.0
+                    shadow_alpha: 0.38
+                    fade_enter: true
+                })
+                v.row("toast_card", ui.Box { w: .Fixed { pt: 456.0 }, h: .Hug, gap: 11.0, align: .Center, style: card_st }, |mut v| {
+                    let mark_st = v.style(ui.Style { bg: .Some(fg), corners: .Capsule })
+                    v.row("mark", ui.Box { w: .Fixed(22.0), h: .Fixed(22.0), style: mark_st, align: .Center, justify: .Center }, |mut v| {
+                        v.decorative()
+                        let g_st = v.style(ui.Style { font: ui.Font.aligned(12.0, ui.FACE_BOLD, .Center), color: .Some(rgb(0x14120F)) })
+                        v.text_box("glyph", if ok { "✓" } else { "!" }, .Fill, .Hug, g_st)
+                    })
+                    v.col("toast_text", ui.Box { w: .Fill, h: .Hug, gap: 2.0 }, |mut v| {
+                        let t_st = v.style(ui.Style { font: ui.Font.sized(13.5, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+                        v.text("title", t.title, t_st)
+                        let d_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_MONO), color: .Some(if ok { rgb(0xC4D6C8) } else { rgb(0xE0C3BC) }) })
+                        v.text("detail", t.detail, d_st)
+                    })
+                    mini_btn(mut v, "toast_close", "×", 26.0, 15.0, p, .DismissToast)
+                })
+            })
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Empty / Scanning / Error states
+
+priv fn empty_view(s: App, mut v: ui.View<Msg>, p: Palette, vh: f32) {
+    let h = main_height(vh) + SUMMARY_H + GAP
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 14.0
+    })
+    v.col("empty", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: card_st, align: .Center, justify: .Center }, |mut v| {
+        v.col("hero", ui.Box { w: .Fixed { pt: 600.0 }, h: .Hug, gap: 0.0, align: .Center }, |mut v| {
+            // Tag-lines emblem
+            let em_st = v.style(ui.Style {
+                bg: .Some(p.accent_soft)
+                border_w: 1.0
+                border: .Some(p.accent_border)
+                radius: 18.0
+            })
+            v.col("emblem", ui.Box { w: .Fixed(68.0), h: .Fixed(68.0), style: em_st, align: .Center, justify: .Center, gap: 6.0 }, |mut v| {
+                v.decorative()
+                let l1 = v.style(ui.Style { bg: .Some(p.accent), radius: 2.5, corners: .Capsule })
+                let l2 = v.style(ui.Style { bg: .Some(rgba(0xE8A33D, 0.72)), radius: 2.5, corners: .Capsule })
+                let l3 = v.style(ui.Style { bg: .Some(rgba(0xE8A33D, 0.42)), radius: 2.5, corners: .Capsule })
+                v.rect("l1", ui.Box { w: .Fixed(34.0), h: .Fixed(5.0), style: l1 })
+                v.rect("l2", ui.Box { w: .Fixed(24.0), h: .Fixed(5.0), style: l2 })
+                v.rect("l3", ui.Box { w: .Fixed(15.0), h: .Fixed(5.0), style: l3 })
+            })
+            v.spacer("g1", .Fill, .Fixed(18.0))
+            let title_st = v.style(ui.Style { font: ui.Font.sized(27.0, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+            v.text("title", "Наведите порядок в тегах", title_st)
+            v.spacer("g2", .Fill, .Fixed(8.0))
+            let desc_font = ui.Font.aligned(13.5, ui.FACE_REGULAR, .Center)
+            let desc_st = v.style(ui.Style { font: desc_font, color: .Some(p.muted) })
+            v.text_box("desc", "library-guard просканирует MP3 и FLAC в папке, покажет проблемные теги и безопасно исправит их — с резервной копией и без изменения аудио.", .Fill, .Hug, desc_st)
+            v.spacer("g3", .Fill, .Fixed(18.0))
+            v.row("features", ui.Box { w: .Hug, h: .Hug, gap: 8.0, align: .Center }, |mut v| {
+                feature_pill(mut v, "f1", "Скан только для чтения", p)
+                feature_pill(mut v, "f2", "Бэкап перед записью", p)
+                feature_pill(mut v, "f3", "Аудио и обложки целы", p)
+            })
+            v.spacer("g4", .Fill, .Fixed(24.0))
+            btn(mut v, "empty_scan", "Сканировать библиотеку", BtnKind.Primary, .Fixed { pt: 240.0 }, 44.0, true, p, .Scan)
+            v.spacer("g5", .Fill, .Fixed(10.0))
+            let hint_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.faint) })
+            v.text("hint", "или нажмите F5 / Enter", hint_st)
+        })
+    })
+    let _ = s
+}
+
+priv fn feature_pill<Msg>(mut v: ui.View<Msg>, key: str, label: str, p: Palette) {
+    let st = v.style(ui.Style {
+        bg: .Some(p.sunken)
+        border_w: 1.0
+        border: .Some(p.border_soft)
+        radius: 18.0
+        corners: .Capsule
+        pad: ui.Insets.xy(13.0, 7.0)
+    })
+    v.row(key, ui.Box { style: st, w: .Hug, h: .Hug, align: .Center, gap: 7.0 }, |mut v| {
+        let dot_st = v.style(ui.Style { bg: .Some(p.accent), corners: .Capsule })
+        v.rect("dot", ui.Box { w: .Fixed(5.0), h: .Fixed(5.0), style: dot_st })
+        let st_t = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.muted) })
+        v.text("text", label, st_t)
+    })
+}
+
+priv fn scan_step_text() -> str {
+    "Читаю ID3-теги, Vorbis-комментарии и считаю правки…"
+}
+
+priv fn skeleton_bar<Msg>(mut v: ui.View<Msg>, key: str, w: f32, h: f32, color: ui.Color) {
+    let st = v.style(ui.Style { bg: .Some(color), radius: h * 0.5, corners: .Capsule })
+    v.rect(key, ui.Box { w: .Fixed { pt: w }, h: .Fixed { pt: h }, style: st })
+}
+
+priv fn scanning_view(s: App, mut v: ui.View<Msg>, p: Palette, vw: f32, vh: f32) {
+    // Skeleton summary cards
+    let cw = (panel_width(vw) - 4.0 * 12.0) / 5.0
+    v.row("summary_skeleton", ui.Box { w: .Fill, h: .Fixed { pt: SUMMARY_H }, gap: 12.0 }, |mut v| {
+        v.decorative()
+        for i in 0..5u64 {
+            let st = v.style(ui.Style {
+                bg: .Some(p.surface)
+                border_w: 1.0
+                border: .Some(p.border)
+                radius: 13.0
+                pad: ui.Insets { left: 16.0, right: 16.0, top: 14.0, bottom: 12.0 }
+            })
+            v.col_ix(i, ui.Box { w: .Fixed { pt: cw }, h: .Fixed { pt: SUMMARY_H }, gap: 8.0, style: st }, |mut v| {
+                v.decorative()
+                skeleton_bar(mut v, "c1", 72.0, 9.0, p.elevated)
+                skeleton_bar(mut v, "c2", 96.0, 22.0, rgb(0x2F2A23))
+                skeleton_bar(mut v, "c3", 132.0, 8.0, p.elevated)
+            })
+        }
+    })
+    let h = main_height(vh)
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 14.0
+    })
+    v.col("scanning", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: card_st, align: .Center, justify: .Center }, |mut v| {
+        v.col("scan_inner", ui.Box { w: .Fixed { pt: 460.0 }, h: .Hug, gap: 0.0 }, |mut v| {
+            let t_st = v.style(ui.Style { font: ui.Font.sized(20.0, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+            v.text("title", "Сканирую библиотеку…", t_st)
+            v.spacer("g1", .Fill, .Fixed(6.0))
+            let path_st = v.style(ui.Style { font: ui.Font.sized(12.0, ui.FACE_MONO), color: .Some(p.muted) })
+            v.text("path", fit_text(mut v, s.path, ui.Font.sized(12.0, ui.FACE_MONO), 460.0), path_st)
+            v.spacer("g2", .Fill, .Fixed(18.0))
+            let track_st = v.style(ui.Style {
+                bg: .Some(p.sunken)
+                border_w: 1.0
+                border: .Some(p.border_soft)
+                radius: 5.0
+                corners: .Capsule
+                clip_children: true
+            })
+            let fill_st = v.style(ui.Style { bg: .Some(p.accent), corners: .Capsule })
+            v.col("bar", ui.Box { w: .Fill, h: .Fixed { pt: 8.0 }, style: track_st }, |mut v| {
+                v.decorative()
+                // Static in-progress fill: the scan runs between frames, so there is no live percentage.
+                v.rect("fill", ui.Box { w: .Fixed { pt: 190.0 }, h: .Fill, style: fill_st })
+            })
+            v.spacer("g3", .Fill, .Fixed(10.0))
+            v.row("bar_meta", ui.Box { w: .Fill, h: .Hug, align: .Center }, |mut v| {
+                let step_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_REGULAR), color: .Some(p.text2) })
+                v.text("step", scan_step_text(), step_st)
+                v.space()
+                let pct_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_SEMIBOLD), color: .Some(p.accent_text) })
+                v.text("pct", "идёт скан", pct_st)
+            })
+            v.spacer("g4", .Fill, .Fixed(24.0))
+            let rows: [f32; 3] = [440.0, 400.0, 420.0]
+            for i in 0..3u64 {
+                v.row("sk_${i}", ui.Box { w: .Fill, h: .Hug, gap: 12.0, align: .Center }, |mut v| {
+                    v.decorative()
+                    let box_st = v.style(ui.Style { bg: .Some(p.elevated), radius: 8.0 })
+                    v.rect("thumb", ui.Box { w: .Fixed(30.0), h: .Fixed(30.0), style: box_st })
+                    v.col("lines", ui.Box { w: .Fill, h: .Hug, gap: 6.0 }, |mut v| {
+                        skeleton_bar(mut v, "l1", rows[i], 9.0, p.elevated)
+                        skeleton_bar(mut v, "l2", rows[i] * 0.62, 8.0, rgb(0x221E1A))
+                    })
+                })
+                v.spacer("sg_${i}", .Fill, .Fixed(12.0))
+            }
+        })
+    })
+}
+
+priv fn error_view(s: App, mut v: ui.View<Msg>, p: Palette, vh: f32) {
+    let h = main_height(vh) + SUMMARY_H + GAP
+    let card_st = v.style(ui.Style {
+        bg: .Some(p.surface)
+        border_w: 1.0
+        border: .Some(p.border)
+        radius: 14.0
+    })
+    v.col("error", ui.Box { w: .Fill, h: .Fixed { pt: h }, style: card_st, align: .Center, justify: .Center }, |mut v| {
+        v.col("error_inner", ui.Box { w: .Fixed { pt: 580.0 }, h: .Hug, gap: 0.0, align: .Center }, |mut v| {
+            let icon_st = v.style(ui.Style {
+                bg: .Some(p.danger_soft)
+                border_w: 1.0
+                border: .Some(p.danger_border)
+                radius: 16.0
+            })
+            v.row("icon", ui.Box { w: .Fixed(60.0), h: .Fixed(60.0), style: icon_st, align: .Center, justify: .Center }, |mut v| {
+                v.decorative()
+                let g_st = v.style(ui.Style { font: ui.Font.aligned(26.0, ui.FACE_BOLD, .Center), color: .Some(p.danger) })
+                v.text_box("glyph", "!", .Fill, .Hug, g_st)
+            })
+            v.spacer("g1", .Fill, .Fixed(16.0))
+            let t_st = v.style(ui.Style { font: ui.Font.sized(24.0, ui.FACE_SEMIBOLD), color: .Some(p.ink) })
+            v.text("title", "Не удалось прочитать библиотеку", t_st)
+            v.spacer("g2", .Fill, .Fixed(10.0))
+            let msg_card = v.style(ui.Style {
+                bg: .Some(p.sunken)
+                border_w: 1.0
+                border: .Some(p.danger_border)
+                radius: 10.0
+                pad: ui.Insets.xy(14.0, 10.0)
+            })
+            v.col("error_msg", ui.Box { w: .Hug, h: .Hug, style: msg_card }, |mut v| {
+                let m_st = v.style(ui.Style { font: ui.Font.sized(12.5, ui.FACE_MONO), color: .Some(rgb(0xF2B8AE)) })
+                v.text("text", s.error_msg, m_st)
+            })
+            v.spacer("g3", .Fill, .Fixed(10.0))
+            let d_font = ui.Font.aligned(13.0, ui.FACE_REGULAR, .Center)
+            let d_st = v.style(ui.Style { font: d_font, color: .Some(p.muted) })
+            v.text_box("desc", "Проверьте путь и права доступа к папке. Файлы не изменялись.", .Fill, .Hug, d_st)
+            v.spacer("g4", .Fill, .Fixed(20.0))
+            v.row("error_actions", ui.Box { w: .Hug, h: .Hug, gap: 10.0, align: .Center }, |mut v| {
+                btn(mut v, "error_retry", "Повторить сканирование", BtnKind.Primary, .Fixed { pt: 224.0 }, 42.0, true, p, .Scan)
+                btn(mut v, "fix_path", "Изменить путь", BtnKind.Secondary, .Fixed { pt: 180.0 }, 42.0, true, p, .FocusPath)
+            })
+            v.spacer("g5", .Fill, .Fixed(10.0))
+            let h_st = v.style(ui.Style { font: ui.Font.sized(11.5, ui.FACE_REGULAR), color: .Some(p.faint) })
+            v.text("hint", "Путь можно поправить в поле выше и нажать F5", h_st)
+        })
+    })
+}

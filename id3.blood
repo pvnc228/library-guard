@@ -1,0 +1,1012 @@
+﻿namespace library_guard
+
+// ID3v2.3 / ID3v2.4 parsing, normalization planning, serialization and verification.
+
+pub struct Frame {
+    pub id: str,
+    pub flags: u16,
+    pub payload: Vec<u8>,
+}
+
+pub struct HeaderInfo {
+    pub status: str,
+    pub error: str,
+    pub major: u8,
+    pub tag_size: u64,
+    pub version: str,
+}
+
+pub struct BodyParse {
+    pub ok: bool,
+    pub error: str,
+    pub frames: Vec<Frame>,
+}
+
+pub struct DecodedText {
+    pub ok: bool,
+    pub error: str,
+    pub text: str,
+}
+
+pub struct TxxxValue {
+    pub ok: bool,
+    pub error: str,
+    pub desc: str,
+    pub value: str,
+}
+
+pub struct Analysis {
+    pub status: str,
+    pub error: str,
+    pub version: str,
+    pub major: u8,
+    pub frames: Vec<Frame>,
+    pub idx_artist: i64,
+    pub idx_album: i64,
+    pub idx_title: i64,
+    pub idx_track: i64,
+    pub idx_disc: i64,
+    pub idx_year: i64,
+    pub idx_mb: i64,
+    pub artist: str,
+    pub album_artist: str,
+    pub album: str,
+    pub title: str,
+    pub track: str,
+    pub disc: str,
+    pub year: str,
+    pub mb_album_id: str,
+    pub f_artist: str,
+    pub f_album: str,
+    pub f_title: str,
+    pub f_track: str,
+    pub f_disc: str,
+    pub f_year: str,
+    pub f_mb: str,
+    pub c_artist: bool,
+    pub c_album: bool,
+    pub c_title: bool,
+    pub c_track: bool,
+    pub c_disc: bool,
+    pub c_year: bool,
+    pub c_mb: bool,
+    pub issues: Vec<str>,
+    pub warnings: Vec<str>,
+    pub changes: Vec<Change>,
+}
+
+pub struct FullAnalysis {
+    pub header: HeaderInfo,
+    pub analysis: Analysis,
+}
+
+pub struct TagBlock {
+    pub ok: bool,
+    pub error: str,
+    pub bytes: Vec<u8>,
+    pub tag_size: u64,
+}
+
+pub struct BuildResult {
+    pub ok: bool,
+    pub error: str,
+    pub changed: bool,
+    pub bytes: Vec<u8>,
+}
+
+pub fn push_unique(mut v: Vec<str>, code: str) {
+    for i in 0..v.len() {
+        if v[i] == code { return }
+    }
+    v.push(code.clone())
+}
+
+fn bytes_copy(src: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(src.len())
+    b.push_bytes(src)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn bytes_equal(a: [u8], b: [u8]) -> bool {
+    if a.len() != b.len() { return false }
+    let i: u64 = 0
+    while i < a.len() {
+        if a[i] != b[i] { return false }
+        i += 1
+    }
+    true
+}
+
+fn bytes_eq_ascii(src: [u8], at: u64, s: str) -> bool {
+    if at + s.len() > src.len() { return false }
+    let i: u64 = 0
+    while i < s.len() {
+        if src[at + i] != s.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+fn decode_synchsafe4(b: [u8], at: u64) -> u64 {
+    let b0: u64 = b[at].to_u64()
+    let b1: u64 = b[at + 1u64].to_u64()
+    let b2: u64 = b[at + 2u64].to_u64()
+    let b3: u64 = b[at + 3u64].to_u64()
+    (b0 << 21u64) | (b1 << 14u64) | (b2 << 7u64) | b3
+}
+
+pub fn check_header(prefix: [u8], file_size: u64) -> HeaderInfo {
+    let plen: u64 = prefix.len()
+    if file_size == 0u64 {
+        return HeaderInfo { status: "unreadable", error: "empty file", major: 0u8, tag_size: 0u64, version: "" }
+    }
+    if file_size < 10u64 || plen < 10u64 {
+        if plen >= 3u64 && bytes_eq_ascii(prefix, 0u64, "ID3") {
+            return HeaderInfo { status: "unreadable", error: "truncated ID3 header", major: 0u8, tag_size: 0u64, version: "" }
+        }
+        if plen >= 2u64 && prefix[0] == 0xFFu8 && (prefix[1] & 0xE0u8) == 0xE0u8 {
+            return HeaderInfo { status: "no_id3", error: "missing ID3v2 tag", major: 0u8, tag_size: 0u64, version: "" }
+        }
+        return HeaderInfo { status: "unreadable", error: "file too small", major: 0u8, tag_size: 0u64, version: "" }
+    }
+    if !(prefix[0] == 73u8 && prefix[1] == 68u8 && prefix[2] == 51u8) {
+        if prefix[0] == 0xFFu8 && (prefix[1] & 0xE0u8) == 0xE0u8 {
+            return HeaderInfo { status: "no_id3", error: "missing ID3v2 tag", major: 0u8, tag_size: 0u64, version: "" }
+        }
+        return HeaderInfo { status: "unreadable", error: "not an MP3/ID3v2 file", major: 0u8, tag_size: 0u64, version: "" }
+    }
+    let major: u8 = prefix[3]
+    let rev: u8 = prefix[4]
+    if major != 3u8 && major != 4u8 {
+        return HeaderInfo { status: "unsupported", error: "unsupported ID3v2 version 2.${major}.${rev}", major: major, tag_size: 0u64, version: "" }
+    }
+    let version = "2.${major}"
+    if prefix[5] != 0u8 {
+        return HeaderInfo { status: "unsupported", error: "unsupported ID3 header flags", major: major, tag_size: 0u64, version: version }
+    }
+    if prefix[6] >= 128u8 || prefix[7] >= 128u8 || prefix[8] >= 128u8 || prefix[9] >= 128u8 {
+        return HeaderInfo { status: "unreadable", error: "invalid ID3 synchsafe size", major: major, tag_size: 0u64, version: version }
+    }
+    let tag_size: u64 = decode_synchsafe4(prefix, 6u64)
+    if tag_size > file_size - 10u64 {
+        return HeaderInfo { status: "unreadable", error: "ID3 tag exceeds file size", major: major, tag_size: tag_size, version: version }
+    }
+    HeaderInfo { status: "ok", error: "", major: major, tag_size: tag_size, version: version }
+}
+
+pub fn parse_body(major: u8, body: [u8]) -> BodyParse {
+    let frames: Vec<Frame> = Vec.new()
+    let n: u64 = body.len()
+    let pos: u64 = 0
+    let bad = false
+    let err = ""
+    while !bad && pos + 10u64 <= n {
+        if body[pos] == 0u8 {
+            let k: u64 = pos
+            while k < n {
+                if body[k] != 0u8 {
+                    bad = true
+                    err = "non-zero byte in ID3 padding"
+                    break
+                }
+                k += 1
+            }
+            pos = n
+            break
+        }
+        if body[pos] >= 128u8 || body[pos + 1u64] >= 128u8 || body[pos + 2u64] >= 128u8 || body[pos + 3u64] >= 128u8 {
+            bad = true
+            err = "non-ASCII frame id bytes"
+            break
+        }
+        let id = std.text.from_utf8_lossy(body[pos..pos + 4u64])
+        let fsize: u64 = 0u64
+        if major == 4u8 {
+            let b0: u8 = body[pos + 4u64]
+            let b1: u8 = body[pos + 5u64]
+            let b2: u8 = body[pos + 6u64]
+            let b3: u8 = body[pos + 7u64]
+            if b0 >= 128u8 || b1 >= 128u8 || b2 >= 128u8 || b3 >= 128u8 {
+                bad = true
+                err = "invalid synchsafe frame size for ${id}"
+                break
+            }
+            fsize = decode_synchsafe4(body, pos + 4u64)
+        } else {
+            fsize = std.bytes.load_u32_be(body, pos + 4u64).to_u64()
+        }
+        let flags: u16 = std.bytes.load_u16_be(body, pos + 8u64)
+        if fsize > n - (pos + 10u64) {
+            bad = true
+            err = "frame ${id} overruns ID3 tag"
+            break
+        }
+        let payload = bytes_copy(body[pos + 10u64..pos + 10u64 + fsize])
+        frames.push(Frame { id: id, flags: flags, payload: payload })
+        pos = pos + 10u64 + fsize
+    }
+    if !bad && pos < n {
+        let k: u64 = pos
+        while k < n {
+            if body[k] != 0u8 {
+                bad = true
+                err = "trailing non-zero bytes in ID3 tag"
+                break
+            }
+            k += 1
+        }
+    }
+    if bad { return BodyParse { ok: false, error: err, frames: frames } }
+    BodyParse { ok: true, error: "", frames: frames }
+}
+
+fn decode_latin1(data: [u8]) -> DecodedText {
+    let s = ""
+    let i: u64 = 0
+    while i < data.len() {
+        s.push_scalar(data[i].to_u32())
+        i += 1
+    }
+    DecodedText { ok: true, error: "", text: s }
+}
+
+fn decode_utf16_range(data: [u8], start: u64, big: bool) -> DecodedText {
+    let n: u64 = data.len()
+    if start > n || ((n - start) % 2u64) != 0u64 {
+        return DecodedText { ok: false, error: "odd UTF-16 byte length", text: "" }
+    }
+    let s = ""
+    let i: u64 = start
+    while i < n {
+        let u: u32 = if big { std.bytes.load_u16_be(data, i).to_u32() } else { std.bytes.load_u16_le(data, i).to_u32() }
+        i += 2u64
+        if u >= 0xD800u32 && u <= 0xDBFFu32 {
+            if i + 2u64 > n {
+                return DecodedText { ok: false, error: "unpaired UTF-16 high surrogate", text: "" }
+            }
+            let lo: u32 = if big { std.bytes.load_u16_be(data, i).to_u32() } else { std.bytes.load_u16_le(data, i).to_u32() }
+            if lo < 0xDC00u32 || lo > 0xDFFFu32 {
+                return DecodedText { ok: false, error: "invalid UTF-16 low surrogate", text: "" }
+            }
+            i += 2u64
+            let cp: u32 = 0x10000u32 + ((u - 0xD800u32) << 10u32) + (lo - 0xDC00u32)
+            s.push_scalar(cp)
+        } else if u >= 0xDC00u32 && u <= 0xDFFFu32 {
+            return DecodedText { ok: false, error: "unpaired UTF-16 low surrogate", text: "" }
+        } else {
+            s.push_scalar(u)
+        }
+    }
+    DecodedText { ok: true, error: "", text: s }
+}
+
+fn decode_text_bytes(enc: u8, data: [u8]) -> DecodedText {
+    if enc == 0u8 { return decode_latin1(data) }
+    if enc == 1u8 {
+        if data.len() < 2u64 { return DecodedText { ok: false, error: "missing UTF-16 BOM", text: "" } }
+        if data[0] == 0xFEu8 && data[1] == 0xFFu8 { return decode_utf16_range(data, 2u64, true) }
+        if data[0] == 0xFFu8 && data[1] == 0xFEu8 { return decode_utf16_range(data, 2u64, false) }
+        return DecodedText { ok: false, error: "missing UTF-16 BOM", text: "" }
+    }
+    if enc == 2u8 {
+        if data.len() >= 2u64 && data[0] == 0xFEu8 && data[1] == 0xFFu8 {
+            return decode_utf16_range(data, 2u64, true)
+        }
+        return decode_utf16_range(data, 0u64, true)
+    }
+    if enc == 3u8 {
+        if !std.bytes.is_valid_utf8(data) {
+            return DecodedText { ok: false, error: "invalid UTF-8", text: "" }
+        }
+        let t = std.text.from_utf8_slice(data) ?? ""
+        return DecodedText { ok: true, error: "", text: t }
+    }
+    DecodedText { ok: false, error: "unknown text encoding", text: "" }
+}
+
+fn strip_trailing_nuls(s: str) -> str {
+    let b: [u8] = s
+    let end: u64 = s.len()
+    while end > 0u64 && b[end - 1u64] == 0u8 {
+        end -= 1u64
+    }
+    if end == s.len() { return s.clone() }
+    std.text.from_utf8_lossy(b[0..end])
+}
+
+pub fn decode_text_frame(payload: [u8]) -> DecodedText {
+    if payload.len() == 0u64 {
+        return DecodedText { ok: false, error: "empty text frame", text: "" }
+    }
+    let enc: u8 = payload[0]
+    let d = decode_text_bytes(enc, payload[1..])
+    if !d.ok {
+        return d
+    }
+    // ID3 text strings often end with a NUL terminator (v2.3 style); it is not data.
+    DecodedText { ok: true, error: "", text: strip_trailing_nuls(d.text) }
+}
+
+pub fn decode_txxx_frame(payload: [u8]) -> TxxxValue {
+    if payload.len() == 0u64 {
+        return TxxxValue { ok: false, error: "empty TXXX frame", desc: "", value: "" }
+    }
+    let enc: u8 = payload[0]
+    let data: [u8] = payload[1..]
+    if enc == 0u8 || enc == 3u8 {
+        let term: u64 = data.len()
+        let found = false
+        let i: u64 = 0
+        while i < data.len() {
+            if data[i] == 0u8 {
+                term = i
+                found = true
+                break
+            }
+            i += 1
+        }
+        if !found {
+            return TxxxValue { ok: false, error: "TXXX missing terminator", desc: "", value: "" }
+        }
+        let d = decode_text_bytes(enc, data[0..term])
+        if !d.ok { return TxxxValue { ok: false, error: d.error, desc: "", value: "" } }
+        let v = decode_text_bytes(enc, data[term + 1u64..])
+        if !v.ok { return TxxxValue { ok: false, error: v.error, desc: "", value: "" } }
+        return TxxxValue { ok: true, error: "", desc: d.text, value: strip_trailing_nuls(v.text) }
+    }
+    if enc == 1u8 || enc == 2u8 {
+        let big: bool = true
+        let start: u64 = 0u64
+        if enc == 1u8 {
+            if data.len() < 2u64 {
+                return TxxxValue { ok: false, error: "TXXX missing UTF-16 BOM", desc: "", value: "" }
+            }
+            if data[0] == 0xFEu8 && data[1] == 0xFFu8 {
+                big = true
+                start = 2u64
+            } else if data[0] == 0xFFu8 && data[1] == 0xFEu8 {
+                big = false
+                start = 2u64
+            } else {
+                return TxxxValue { ok: false, error: "TXXX missing UTF-16 BOM", desc: "", value: "" }
+            }
+        } else {
+            big = true
+            if data.len() >= 2u64 && data[0] == 0xFEu8 && data[1] == 0xFFu8 { start = 2u64 }
+        }
+        if start > data.len() || ((data.len() - start) % 2u64) != 0u64 {
+            return TxxxValue { ok: false, error: "odd UTF-16 TXXX length", desc: "", value: "" }
+        }
+        let term: u64 = data.len()
+        let found = false
+        let i: u64 = start
+        while i + 2u64 <= data.len() {
+            let u: u16 = if big { std.bytes.load_u16_be(data, i) } else { std.bytes.load_u16_le(data, i) }
+            if u == 0u16 {
+                term = i
+                found = true
+                break
+            }
+            i += 2u64
+        }
+        if !found {
+            return TxxxValue { ok: false, error: "TXXX missing terminator", desc: "", value: "" }
+        }
+        let d = decode_utf16_range(data[0..term], start, big)
+        if !d.ok { return TxxxValue { ok: false, error: d.error, desc: "", value: "" } }
+        // Each UTF-16 string may carry its own BOM (mutagen writes one before the value).
+        let vstart: u64 = term + 2u64
+        let vbig: bool = big
+        let vskip: u64 = vstart
+        if vstart + 2u64 <= data.len() {
+            if data[vstart] == 0xFEu8 && data[vstart + 1u64] == 0xFFu8 {
+                vbig = true
+                vskip = vstart + 2u64
+            } else if data[vstart] == 0xFFu8 && data[vstart + 1u64] == 0xFEu8 {
+                vbig = false
+                vskip = vstart + 2u64
+            }
+        }
+        let v = decode_utf16_range(data, vskip, vbig)
+        if !v.ok { return TxxxValue { ok: false, error: v.error, desc: "", value: "" } }
+        return TxxxValue { ok: true, error: "", desc: strip_trailing_nuls(d.text), value: strip_trailing_nuls(v.text) }
+    }
+    TxxxValue { ok: false, error: "unknown text encoding", desc: "", value: "" }
+}
+
+fn utf16be_push(mut out: std.bytes.Bytes, s: str) {
+    for c in s.chars() {
+        if c <= 0xFFFFu32 {
+            out.push_u16_be(c.to_u16())
+        } else {
+            let v: u32 = c - 0x10000u32
+            let hi: u32 = 0xD800u32 + (v >> 10u32)
+            let lo: u32 = 0xDC00u32 + (v & 0x3FFu32)
+            out.push_u16_be(hi.to_u16())
+            out.push_u16_be(lo.to_u16())
+        }
+    }
+}
+
+pub fn encode_text_frame(major: u8, text: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if major == 4u8 {
+        out.push_byte(3u8)
+        out.push_str(text)
+    } else {
+        out.push_byte(1u8)
+        out.push_byte(0xFEu8)
+        out.push_byte(0xFFu8)
+        utf16be_push(mut out, text)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn encode_txxx_frame(major: u8, desc: str, value: str) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    if major == 4u8 {
+        out.push_byte(3u8)
+        out.push_str(desc)
+        out.push_byte(0u8)
+        out.push_str(value)
+    } else {
+        out.push_byte(1u8)
+        out.push_byte(0xFEu8)
+        out.push_byte(0xFFu8)
+        utf16be_push(mut out, desc)
+        out.push_u16_be(0u16)
+        // ID3v2.3 UTF-16 strings each start with a BOM (mutagen reads it this way).
+        out.push_byte(0xFEu8)
+        out.push_byte(0xFFu8)
+        utf16be_push(mut out, value)
+    }
+    std.bytes.Bytes.into_vec(move out)
+}
+
+pub fn error_analysis(status: str, error: str, version: str, major: u8) -> Analysis {
+    Analysis {
+        status: status.clone(),
+        error: error.clone(),
+        version: version.clone(),
+        major: major,
+        frames: Vec.new(),
+        idx_artist: -1i64,
+        idx_album: -1i64,
+        idx_title: -1i64,
+        idx_track: -1i64,
+        idx_disc: -1i64,
+        idx_year: -1i64,
+        idx_mb: -1i64,
+        artist: "",
+        album_artist: "",
+        album: "",
+        title: "",
+        track: "",
+        disc: "",
+        year: "",
+        mb_album_id: "",
+        f_artist: "",
+        f_album: "",
+        f_title: "",
+        f_track: "",
+        f_disc: "",
+        f_year: "",
+        f_mb: "",
+        c_artist: false,
+        c_album: false,
+        c_title: false,
+        c_track: false,
+        c_disc: false,
+        c_year: false,
+        c_mb: false,
+        issues: Vec.new(),
+        warnings: Vec.new(),
+        changes: Vec.new(),
+    }
+}
+
+pub fn analyze_tag(major: u8, move frames: Vec<Frame>, file_name: str) -> Analysis {
+    let version = "2.${major}"
+    let idx_artist: i64 = -1i64
+    let idx_album: i64 = -1i64
+    let idx_title: i64 = -1i64
+    let idx_track: i64 = -1i64
+    let idx_disc: i64 = -1i64
+    let idx_year: i64 = -1i64
+    let idx_mb: i64 = -1i64
+    let seen_tpe2 = false
+    let artist = ""
+    let album_artist = ""
+    let album = ""
+    let title = ""
+    let track = ""
+    let disc = ""
+    let year = ""
+    let raw_mb = ""
+    let bad_status = ""
+    let bad_error = ""
+    let nframes: u64 = frames.len()
+    let i: u64 = 0
+    while i < nframes && bad_status.len() == 0u64 {
+        let fid: str = frames[i].id.clone()
+        let flags: u16 = frames[i].flags
+        if fid == "TXXX" {
+            let tw = decode_txxx_frame(frames[i].payload.view_of())
+            if tw.ok {
+                if tw.desc == "MusicBrainz Album Id" {
+                    if idx_mb >= 0i64 {
+                        bad_status = "unsupported"
+                        bad_error = "duplicate target frame TXXX:MusicBrainz Album Id"
+                    } else if flags != 0u16 {
+                        bad_status = "unsupported"
+                        bad_error = "non-zero flags on target frame TXXX:MusicBrainz Album Id"
+                    } else {
+                        idx_mb = i.to_i64()
+                        raw_mb = tw.value.clone()
+                    }
+                }
+            } else if flags == 0u16 {
+                bad_status = "unreadable"
+                bad_error = "malformed TXXX frame: ${tw.error}"
+            }
+        } else {
+            let is_target = fid == "TPE1" || fid == "TPE2" || fid == "TALB" || fid == "TIT2" || fid == "TRCK" || fid == "TPOS" || (major == 4u8 && fid == "TDRC") || (major == 3u8 && fid == "TYER")
+            if is_target {
+                if flags != 0u16 {
+                    bad_status = "unsupported"
+                    bad_error = "non-zero flags on target frame ${fid}"
+                } else {
+                    let dec = decode_text_frame(frames[i].payload.view_of())
+                    if !dec.ok {
+                        bad_status = "unreadable"
+                        bad_error = "invalid ${fid} frame: ${dec.error}"
+                    } else if fid == "TPE1" {
+                        if idx_artist >= 0i64 {
+                            bad_status = "unsupported"
+                            bad_error = "duplicate target frame TPE1"
+                        } else {
+                            idx_artist = i.to_i64()
+                            artist = dec.text.clone()
+                        }
+                    } else if fid == "TPE2" {
+                        if seen_tpe2 {
+                            bad_status = "unsupported"
+                            bad_error = "duplicate target frame TPE2"
+                        } else {
+                            seen_tpe2 = true
+                            album_artist = dec.text.clone()
+                        }
+                    } else if fid == "TALB" {
+                        if idx_album >= 0i64 {
+                            bad_status = "unsupported"
+                            bad_error = "duplicate target frame TALB"
+                        } else {
+                            idx_album = i.to_i64()
+                            album = dec.text.clone()
+                        }
+                    } else if fid == "TIT2" {
+                        if idx_title >= 0i64 {
+                            bad_status = "unsupported"
+                            bad_error = "duplicate target frame TIT2"
+                        } else {
+                            idx_title = i.to_i64()
+                            title = dec.text.clone()
+                        }
+                    } else if fid == "TRCK" {
+                        if idx_track >= 0i64 {
+                            bad_status = "unsupported"
+                            bad_error = "duplicate target frame TRCK"
+                        } else {
+                            idx_track = i.to_i64()
+                            track = dec.text.clone()
+                        }
+                    } else if fid == "TPOS" {
+                        if idx_disc >= 0i64 {
+                            bad_status = "unsupported"
+                            bad_error = "duplicate target frame TPOS"
+                        } else {
+                            idx_disc = i.to_i64()
+                            disc = dec.text.clone()
+                        }
+                    } else {
+                        if idx_year >= 0i64 {
+                            bad_status = "unsupported"
+                            bad_error = "duplicate year frame"
+                        } else {
+                            idx_year = i.to_i64()
+                            year = dec.text.clone()
+                        }
+                    }
+                }
+            }
+        }
+        i += 1
+    }
+    if bad_status.len() > 0u64 {
+        return error_analysis(bad_status, bad_error, version, major)
+    }
+
+    let issues: Vec<str> = Vec.new()
+    let warnings: Vec<str> = Vec.new()
+    let changes: Vec<Change> = Vec.new()
+
+    // TPE1: clean + split collabs (TPE2 is never touched).
+    let final_artist = normalize_artist(artist)
+    let cleaned_artist = clean_meta(artist)
+    let c_artist = final_artist != artist
+    if c_artist {
+        push_unique(mut issues, "artist_needs_norm")
+        if cleaned_artist != artist { push_unique(mut issues, "spam_meta") }
+        changes.push(Change { frame: "TPE1", before: artist.clone(), after: final_artist.clone() })
+    }
+
+    // Year: TDRC (v2.4) / TYER (v2.3); never invent a missing year.
+    let year_frame = if major == 4u8 { "TDRC" } else { "TYER" }
+    let final_year = year.clone()
+    let c_year = false
+    let year_warn = ""
+    if year.len() == 0u64 {
+        year_warn = "missing_year"
+    } else {
+        let yy = extract_year(year)
+        if yy.len() == 0u64 {
+            year_warn = "date_non_year"
+        } else if yy != year {
+            c_year = true
+            final_year = yy.clone()
+            push_unique(mut issues, "date_non_year")
+            changes.push(Change { frame: year_frame, before: year.clone(), after: yy.clone() })
+        }
+    }
+
+    // TALB: clean; empty becomes "Singles".
+    let cleaned_album = clean_meta(album)
+    let final_album = ""
+    let c_album = false
+    if cleaned_album.len() == 0u64 {
+        final_album = "Singles"
+        c_album = true
+        push_unique(mut issues, "album_empty")
+        if album.len() > 0u64 { push_unique(mut issues, "spam_meta") }
+        changes.push(Change { frame: "TALB", before: album.clone(), after: "Singles" })
+    } else if cleaned_album != album {
+        final_album = cleaned_album.clone()
+        c_album = true
+        push_unique(mut issues, "spam_meta")
+        changes.push(Change { frame: "TALB", before: album.clone(), after: final_album.clone() })
+    } else {
+        final_album = cleaned_album
+    }
+
+    // TIT2: clean; empty recovers from filename; leading "N. " moves to TRCK if empty.
+    let cleaned_title = clean_meta(title)
+    let final_title = title.clone()
+    let c_title = false
+    let final_track = track.clone()
+    let c_track = false
+    let title_missing = false
+    if cleaned_title.len() == 0u64 {
+        let rec = recover_title_from_filename(file_name)
+        if rec.len() == 0u64 {
+            title_missing = true
+        } else {
+            final_title = rec
+            c_title = true
+            push_unique(mut issues, "title_empty")
+            if title.len() > 0u64 { push_unique(mut issues, "spam_meta") }
+        }
+    } else if cleaned_title != title {
+        final_title = cleaned_title.clone()
+        c_title = true
+        push_unique(mut issues, "spam_meta")
+    } else {
+        final_title = cleaned_title
+    }
+    if !title_missing {
+        let lead = parse_leading_title(final_title)
+        if lead.matched {
+            final_title = lead.rest.clone()
+            c_title = true
+            push_unique(mut issues, "title_leading_number")
+            if std.text.trim(track).len() == 0u64 {
+                final_track = lead.digits.clone()
+                c_track = true
+            }
+        }
+        if c_title {
+            changes.push(Change { frame: "TIT2", before: title.clone(), after: final_title.clone() })
+        }
+        if c_track {
+            changes.push(Change { frame: "TRCK", before: track.clone(), after: final_track.clone() })
+        }
+    }
+
+    // TPOS: missing / empty / "0" becomes "1/1".
+    let disc_trim = std.text.trim(disc)
+    let final_disc = disc.clone()
+    let c_disc = false
+    if idx_disc < 0i64 || disc_trim.len() == 0u64 || disc_trim == "0" {
+        final_disc = "1/1"
+        c_disc = true
+        push_unique(mut issues, "disc_empty")
+        changes.push(Change { frame: "TPOS", before: disc.clone(), after: "1/1" })
+    }
+
+    // TXXX:MusicBrainz Album Id from final TPE2 (or TPE1) + final TALB.
+    let aa_for_id = if std.text.trim(album_artist).len() > 0u64 { std.text.trim(album_artist) } else { std.text.trim(final_artist) }
+    let al_for_id = std.text.trim(final_album)
+    let expected = mb_album_id(aa_for_id, al_for_id)
+    let final_mb = expected.clone()
+    let c_mb = false
+    if idx_mb < 0i64 {
+        c_mb = true
+        push_unique(mut issues, "mb_id_missing")
+        changes.push(Change { frame: "TXXX:MusicBrainz Album Id", before: "", after: expected.clone() })
+    } else if raw_mb != expected {
+        c_mb = true
+        push_unique(mut issues, "mb_id_mismatch")
+        changes.push(Change { frame: "TXXX:MusicBrainz Album Id", before: raw_mb.clone(), after: expected.clone() })
+    }
+
+    // Warnings (informational, never fixed by rules 1-5).
+    if year_warn.len() > 0u64 { warnings.push(year_warn.clone()) }
+    let has_url = has_spam_url(artist) || has_spam_url(album_artist) || has_spam_url(album) || has_spam_url(title) || has_spam_url(track) || has_spam_url(disc) || has_spam_url(year) || has_spam_url(raw_mb)
+    if has_url { warnings.push("spam_url") }
+    if album_artist.contains(" / ") || album_artist.contains(" & ") { warnings.push("tpe2_collab") }
+    if track.contains("/") { warnings.push("track_total_present") }
+    if std.text.trim(final_artist).len() == 0u64 { warnings.push("missing_artist") }
+    if title_missing { warnings.push("missing_title") }
+
+    let status = if changes.len() > 0u64 { "fixable" } else { "ok" }
+    Analysis {
+        status: status,
+        error: "",
+        version: version,
+        major: major,
+        frames: frames,
+        idx_artist: idx_artist,
+        idx_album: idx_album,
+        idx_title: idx_title,
+        idx_track: idx_track,
+        idx_disc: idx_disc,
+        idx_year: idx_year,
+        idx_mb: idx_mb,
+        artist: artist,
+        album_artist: album_artist,
+        album: album,
+        title: title,
+        track: track,
+        disc: disc,
+        year: year,
+        mb_album_id: raw_mb,
+        f_artist: final_artist,
+        f_album: final_album,
+        f_title: final_title,
+        f_track: final_track,
+        f_disc: final_disc,
+        f_year: final_year,
+        f_mb: final_mb,
+        c_artist: c_artist,
+        c_album: c_album,
+        c_title: c_title,
+        c_track: c_track,
+        c_disc: c_disc,
+        c_year: c_year,
+        c_mb: c_mb,
+        issues: issues,
+        warnings: warnings,
+        changes: changes,
+    }
+}
+
+pub fn analyze_file_bytes(bytes: [u8], file_name: str) -> FullAnalysis {
+    let n: u64 = bytes.len()
+    let plen: u64 = if n < 10u64 { n } else { 10u64 }
+    let hi = check_header(bytes[0..plen], n)
+    if hi.status != "ok" {
+        let ea = error_analysis(hi.status, hi.error, hi.version, hi.major)
+        return FullAnalysis { header: hi, analysis: ea }
+    }
+    let body: [u8] = bytes[10u64..10u64 + hi.tag_size]
+    let bp = parse_body(hi.major, body)
+    if !bp.ok {
+        let ea = error_analysis("unreadable", bp.error, hi.version, hi.major)
+        return FullAnalysis { header: hi, analysis: ea }
+    }
+    let an = analyze_tag(hi.major, bp.frames, file_name)
+    FullAnalysis { header: hi, analysis: an }
+}
+
+fn push_synchsafe(mut out: std.bytes.Bytes, x: u64) {
+    out.push_byte(((x >> 21u64) & 0x7Fu64).to_u8())
+    out.push_byte(((x >> 14u64) & 0x7Fu64).to_u8())
+    out.push_byte(((x >> 7u64) & 0x7Fu64).to_u8())
+    out.push_byte((x & 0x7Fu64).to_u8())
+}
+
+fn append_frame(mut out: std.bytes.Bytes, major: u8, id: str, flags: u16, payload: [u8]) {
+    out.push_str(id)
+    if major == 4u8 {
+        push_synchsafe(mut out, payload.len())
+    } else {
+        out.push_u32_be(payload.len().to_u32())
+    }
+    out.push_u16_be(flags)
+    out.push_bytes(payload)
+}
+
+fn build_tag_block(a: Analysis, old_tag_size: u64) -> TagBlock {
+    let fb = std.bytes.Bytes.new()
+    let nframes: u64 = a.frames.len()
+    let i: u64 = 0
+    while i < nframes {
+        let fid: str = a.frames[i].id.clone()
+        let idx: i64 = i.to_i64()
+        let replaced = false
+        if fid == "TPE1" && idx == a.idx_artist && a.c_artist {
+            let p = encode_text_frame(a.major, a.f_artist)
+            append_frame(mut fb, a.major, "TPE1", 0u16, p.view_of())
+            replaced = true
+        } else if fid == "TALB" && idx == a.idx_album && a.c_album {
+            let p = encode_text_frame(a.major, a.f_album)
+            append_frame(mut fb, a.major, "TALB", 0u16, p.view_of())
+            replaced = true
+        } else if fid == "TIT2" && idx == a.idx_title && a.c_title {
+            let p = encode_text_frame(a.major, a.f_title)
+            append_frame(mut fb, a.major, "TIT2", 0u16, p.view_of())
+            replaced = true
+        } else if fid == "TRCK" && idx == a.idx_track && a.c_track {
+            let p = encode_text_frame(a.major, a.f_track)
+            append_frame(mut fb, a.major, "TRCK", 0u16, p.view_of())
+            replaced = true
+        } else if fid == "TPOS" && idx == a.idx_disc && a.c_disc {
+            let p = encode_text_frame(a.major, a.f_disc)
+            append_frame(mut fb, a.major, "TPOS", 0u16, p.view_of())
+            replaced = true
+        } else if (fid == "TDRC" || fid == "TYER") && idx == a.idx_year && a.c_year {
+            let p = encode_text_frame(a.major, a.f_year)
+            append_frame(mut fb, a.major, fid, 0u16, p.view_of())
+            replaced = true
+        } else if fid == "TXXX" && idx == a.idx_mb && a.c_mb {
+            let p = encode_txxx_frame(a.major, "MusicBrainz Album Id", a.f_mb)
+            append_frame(mut fb, a.major, "TXXX", 0u16, p.view_of())
+            replaced = true
+        }
+        if !replaced {
+            append_frame(mut fb, a.major, fid, a.frames[i].flags, a.frames[i].payload.view_of())
+        }
+        i += 1
+    }
+    if a.idx_album < 0i64 && a.c_album {
+        let p = encode_text_frame(a.major, a.f_album)
+        append_frame(mut fb, a.major, "TALB", 0u16, p.view_of())
+    }
+    if a.idx_title < 0i64 && a.c_title {
+        let p = encode_text_frame(a.major, a.f_title)
+        append_frame(mut fb, a.major, "TIT2", 0u16, p.view_of())
+    }
+    if a.idx_track < 0i64 && a.c_track {
+        let p = encode_text_frame(a.major, a.f_track)
+        append_frame(mut fb, a.major, "TRCK", 0u16, p.view_of())
+    }
+    if a.idx_disc < 0i64 && a.c_disc {
+        let p = encode_text_frame(a.major, a.f_disc)
+        append_frame(mut fb, a.major, "TPOS", 0u16, p.view_of())
+    }
+    if a.idx_mb < 0i64 && a.c_mb {
+        let p = encode_txxx_frame(a.major, "MusicBrainz Album Id", a.f_mb)
+        append_frame(mut fb, a.major, "TXXX", 0u16, p.view_of())
+    }
+    let frames_len: u64 = fb.len()
+    let new_tag_size: u64 = if frames_len <= old_tag_size { old_tag_size } else { frames_len + 4096u64 }
+    if new_tag_size >= 268435456u64 {
+        return TagBlock { ok: false, error: "ID3 tag would exceed 256 MiB", bytes: Vec.new(), tag_size: 0u64 }
+    }
+    let out = std.bytes.Bytes.with_capacity(10u64 + new_tag_size)
+    out.push_byte(73u8)
+    out.push_byte(68u8)
+    out.push_byte(51u8)
+    out.push_byte(a.major)
+    out.push_byte(0u8)
+    out.push_byte(0u8)
+    push_synchsafe(mut out, new_tag_size)
+    out.push_bytes(fb.view_of())
+    let pad: u64 = new_tag_size - frames_len
+    let z: u64 = 0
+    while z < pad {
+        out.push_byte(0u8)
+        z += 1
+    }
+    TagBlock { ok: true, error: "", bytes: std.bytes.Bytes.into_vec(move out), tag_size: new_tag_size }
+}
+
+fn is_target_slot(a: Analysis, i: u64) -> bool {
+    let idx: i64 = i.to_i64()
+    idx == a.idx_artist || idx == a.idx_album || idx == a.idx_title || idx == a.idx_track || idx == a.idx_disc || idx == a.idx_year || idx == a.idx_mb
+}
+
+pub fn verify_new_file(original: [u8], new_bytes: [u8], file_name: str) -> str {
+    let fo = analyze_file_bytes(original, file_name)
+    if fo.header.status != "ok" || (fo.analysis.status != "ok" && fo.analysis.status != "fixable") {
+        return "original is not readable"
+    }
+    let new_fa = analyze_file_bytes(new_bytes, file_name)
+    if new_fa.header.status != "ok" {
+        return "new ID3 header invalid: ${new_fa.header.error}"
+    }
+    if new_fa.analysis.status != "ok" {
+        return "new ID3 still needs fixes (${new_fa.analysis.status}): ${new_fa.analysis.error}"
+    }
+    if new_fa.header.major != fo.header.major || new_fa.header.version != fo.header.version {
+        return "ID3 major version changed"
+    }
+    let o = fo.analysis
+    let nn = new_fa.analysis
+    if nn.artist != o.f_artist { return "TPE1 mismatch after write" }
+    if nn.album_artist != o.album_artist { return "TPE2 changed" }
+    if nn.album != o.f_album { return "TALB mismatch after write" }
+    if nn.title != o.f_title { return "TIT2 mismatch after write" }
+    if nn.track != o.f_track { return "TRCK mismatch after write" }
+    if nn.disc != o.f_disc { return "TPOS mismatch after write" }
+    if nn.year != o.f_year { return "year mismatch after write" }
+    if nn.mb_album_id != o.f_mb { return "mb_album_id mismatch after write" }
+    let i: u64 = 0
+    let j: u64 = 0
+    let more = true
+    while more {
+        while i < o.frames.len() && is_target_slot(o, i) { i += 1 }
+        while j < nn.frames.len() && is_target_slot(nn, j) { j += 1 }
+        if i >= o.frames.len() && j >= nn.frames.len() {
+            more = false
+        } else if i >= o.frames.len() || j >= nn.frames.len() {
+            return "foreign frame count changed"
+        } else if o.frames[i].id != nn.frames[j].id {
+            return "foreign frame id changed"
+        } else if o.frames[i].flags != nn.frames[j].flags {
+            return "foreign frame flags changed"
+        } else if !bytes_equal(o.frames[i].payload.view_of(), nn.frames[j].payload.view_of()) {
+            return "foreign frame payload changed"
+        } else {
+            i += 1
+            j += 1
+        }
+    }
+    let o_end: u64 = 10u64 + fo.header.tag_size
+    let n_end: u64 = 10u64 + new_fa.header.tag_size
+    if original.len() - o_end != new_bytes.len() - n_end {
+        return "audio tail length changed"
+    }
+    let o_tail: [u8] = original[o_end..]
+    let n_tail: [u8] = new_bytes[n_end..]
+    let oh = std.enc.hex_str(std.crypto.sha256(o_tail))
+    let nh = std.enc.hex_str(std.crypto.sha256(n_tail))
+    if oh != nh { return "audio tail sha256 changed" }
+    ""
+}
+
+pub fn build_new_file(original: Vec<u8>, file_name: str) -> BuildResult {
+    let orig: [u8] = original.view_of()
+    let fa = analyze_file_bytes(orig, file_name)
+    if fa.header.status != "ok" || (fa.analysis.status != "ok" && fa.analysis.status != "fixable") {
+        return BuildResult { ok: false, error: "cannot fix: ${fa.analysis.status}: ${fa.analysis.error}", changed: false, bytes: Vec.new() }
+    }
+    if fa.analysis.changes.len() == 0u64 {
+        return BuildResult { ok: true, error: "", changed: false, bytes: Vec.new() }
+    }
+    let old_tag_size: u64 = fa.header.tag_size
+    let tb = build_tag_block(fa.analysis, old_tag_size)
+    if !tb.ok {
+        return BuildResult { ok: false, error: tb.error.clone(), changed: false, bytes: Vec.new() }
+    }
+    let old_end: u64 = 10u64 + old_tag_size
+    let tail: [u8] = orig[old_end..]
+    let out = std.bytes.Bytes.with_capacity(tb.bytes.len() + tail.len())
+    out.push_bytes(tb.bytes.view_of())
+    out.push_bytes(tail)
+    let new_bytes = std.bytes.Bytes.into_vec(move out)
+    let verr = verify_new_file(orig, new_bytes.view_of(), file_name)
+    if verr.len() > 0u64 {
+        return BuildResult { ok: false, error: "in-memory verification failed: ${verr}", changed: false, bytes: Vec.new() }
+    }
+    BuildResult { ok: true, error: "", changed: true, bytes: new_bytes }
+}

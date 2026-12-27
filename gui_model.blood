@@ -1,0 +1,363 @@
+/// GUI-side helpers over the core report types (`ScanReport`, `TrackReport`, `FixReport`):
+/// derived counters, tab/search filtering and Russian labels. No `ui` types and no I/O here.
+namespace library_guard.gui
+
+@derive(Copy, Eq) pub enum Tab { All, Fixable, Warnings, Broken }
+
+/// Counters the GUI derives from the report tracks (the core model stays the source of truth).
+pub struct GuiCounts {
+    pub total: u64 = 0u64
+    pub ok: u64 = 0u64
+    pub fixable: u64 = 0u64
+    pub warnings: u64 = 0u64
+    pub broken: u64 = 0u64
+    pub fixable_changes: u64 = 0u64
+    pub unreadable: u64 = 0u64
+    pub unsupported: u64 = 0u64
+    pub no_id3: u64 = 0u64
+    pub readable_mp3: u64 = 0u64
+    pub readable_flac: u64 = 0u64
+    pub ok_mp3: u64 = 0u64
+    pub ok_flac: u64 = 0u64
+    pub fixable_mp3: u64 = 0u64
+    pub fixable_flac: u64 = 0u64
+    pub top_warning: str = ""
+    pub top_warning_count: u64 = 0u64
+}
+
+pub const DEFAULT_PATH: str = r"Q:\music\library"
+
+/// Launch options parsed from argv: `--library <dir>` / `--library=<dir>`.
+pub struct Launch {
+    pub path: str = r"Q:\music\library"
+    pub error: str = ""
+    pub help: bool = false
+}
+
+pub fn parse_launch(args: Vec<str>) -> Launch {
+    let path = DEFAULT_PATH.clone()
+    let error = ""
+    let help = false
+    let i: u64 = 0u64
+    while i < args.len() {
+        let a = args[i].clone()
+        if a == "--help" || a == "-h" {
+            help = true
+        } else if a == "--library" {
+            if i + 1u64 >= args.len() {
+                error = "параметр --library требует путь к папке"
+            } else if args[i + 1u64].len() == 0u64 {
+                error = "параметр --library требует непустой путь"
+            } else {
+                i += 1u64
+                path = args[i].clone()
+            }
+        } else if a.starts_with("--library=") {
+            let value = a[10u64..].clone()
+            if value.len() == 0u64 {
+                error = "параметр --library требует непустой путь"
+            } else {
+                path = value
+            }
+        } else if a.starts_with("--") {
+            error = "неизвестный параметр: ${a}"
+        }
+        i += 1u64
+    }
+    Launch { path: path, error: error, help: help }
+}
+
+pub fn launch_usage() -> str {
+    "library-guard-gui [--library <dir>]\n\n  --library <dir>  папка библиотеки для сканирования (по умолчанию Q:\\music\\library)\n  --help           эта справка\n"
+}
+
+// ---------------------------------------------------------------------------
+// Formatting helpers
+
+pub fn format_u64(n: u64) -> str {
+    let digits = "${n}"
+    let len = digits.len()
+    if len <= 3u64 { return digits }
+    let first = len % 3u64
+    let out: str = ""
+    let i: u64 = 0u64
+    if first > 0u64 {
+        out.push(digits[0u64..first])
+        i = first
+    }
+    loop {
+        if i >= len { break }
+        if out.len() > 0u64 { out.push("\u{00A0}") }
+        out.push(digits[i..i + 3u64])
+        i += 3u64
+    }
+    out
+}
+
+/// Russian plural picker: plural(2, "файл", "файла", "файлов") -> "файла".
+pub fn plural(n: u64, one: str, few: str, many: str) -> str {
+    let n10 = n % 10u64
+    let n100 = n % 100u64
+    if n10 == 1u64 && n100 != 11u64 { return one.clone() }
+    if n10 >= 2u64 && n10 <= 4u64 && (n100 < 12u64 || n100 > 14u64) { return few.clone() }
+    many.clone()
+}
+
+pub fn files_word(n: u64) -> str { plural(n, "файл", "файла", "файлов") }
+/// "в N файлах" / "в 1 файле" (prepositional case after «в»).
+pub fn files_in_word(n: u64) -> str {
+    if n % 10u64 == 1u64 && n % 100u64 != 11u64 { return "файле" }
+    "файлах"
+}
+pub fn changes_word(n: u64) -> str { plural(n, "правка", "правки", "правок") }
+pub fn errors_word(n: u64) -> str { plural(n, "ошибка", "ошибки", "ошибок") }
+
+// ---------------------------------------------------------------------------
+// Counts, tabs and search
+
+pub fn count_tracks(tracks: Vec<library_guard.TrackReport>, summary: Vec<library_guard.Count>) -> GuiCounts {
+    let c = GuiCounts {}
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        c.total += 1u64
+        if t.warnings.len() > 0u64 { c.warnings += 1u64 }
+        if t.status == "ok" {
+            c.ok += 1u64
+            if t.format == "flac" {
+                c.readable_flac += 1u64
+                c.ok_flac += 1u64
+            } else {
+                c.readable_mp3 += 1u64
+                c.ok_mp3 += 1u64
+            }
+        } else if t.status == "fixable" {
+            c.fixable += 1u64
+            c.fixable_changes += t.changes.len()
+            if t.format == "flac" {
+                c.readable_flac += 1u64
+                c.fixable_flac += 1u64
+            } else {
+                c.readable_mp3 += 1u64
+                c.fixable_mp3 += 1u64
+            }
+        } else if t.status == "unreadable" {
+            c.unreadable += 1u64
+            c.broken += 1u64
+        } else if t.status == "unsupported" {
+            c.unsupported += 1u64
+            c.broken += 1u64
+        } else if t.status == "no_id3" {
+            c.no_id3 += 1u64
+            c.broken += 1u64
+        }
+    }
+    for i in 0..summary.len() {
+        if summary[i].count > c.top_warning_count {
+            c.top_warning_count = summary[i].count
+            c.top_warning = summary[i].code.clone()
+        }
+    }
+    c
+}
+
+pub fn tab_title(tab: Tab) -> str {
+    match tab {
+        Tab.All => "Все"
+        Tab.Fixable => "Можно исправить"
+        Tab.Warnings => "Предупреждения"
+        Tab.Broken => "Битые"
+    }
+}
+
+pub fn tab_count(tab: Tab, c: GuiCounts) -> u64 {
+    match tab {
+        Tab.All => c.total
+        Tab.Fixable => c.fixable
+        Tab.Warnings => c.warnings
+        Tab.Broken => c.broken
+    }
+}
+
+pub fn track_in_tab(t: library_guard.TrackReport, tab: Tab) -> bool {
+    match tab {
+        Tab.All => true
+        Tab.Fixable => t.status == "fixable"
+        Tab.Warnings => t.warnings.len() > 0u64
+        Tab.Broken => t.status == "unreadable" || t.status == "unsupported" || t.status == "no_id3"
+    }
+}
+
+pub fn query_tokens(query: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let trimmed = std.text.trim(std.text.lower(query))
+    if trimmed.len() == 0u64 { return out }
+    for part in trimmed.split(" ") {
+        if part.len() > 0u64 { out.push(std.text.lower(part)) }
+    }
+    out
+}
+
+/// Case-insensitive search over title, artist, album, album artist and path; every token must match.
+pub fn track_matches(t: library_guard.TrackReport, tokens: Vec<str>) -> bool {
+    if tokens.len() == 0u64 { return true }
+    let hay = "${std.text.lower(t.title)} ${std.text.lower(t.artist)} ${std.text.lower(t.album)} ${std.text.lower(t.album_artist)} ${std.text.lower(t.path)}"
+    for tok in tokens {
+        if !std.text.contains(hay, tok) { return false }
+    }
+    true
+}
+
+/// Indices into `tracks` that pass the tab and the search query (order preserved).
+pub fn visible_tracks(tracks: Vec<library_guard.TrackReport>, tab: Tab, query: str) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let tokens = query_tokens(query)
+    for i in 0..tracks.len() {
+        if track_in_tab(tracks[i], tab) && track_matches(tracks[i], tokens) {
+            out.push(i)
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------
+// Russian labels for statuses, issues, warnings, formats and frames
+
+/// Title for rows/detail; untagged or unreadable files fall back to the file name from `path`.
+pub fn display_title(t: library_guard.TrackReport) -> str {
+    if t.title.len() > 0u64 { return t.title.clone() }
+    let bytes: [u8] = t.path
+    let start: u64 = 0u64
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        if bytes[i] == 47u8 || bytes[i] == 92u8 { start = i + 1u64 }
+        i += 1u64
+    }
+    if start < bytes.len() { return t.path[start..].clone() }
+    if t.path.len() > 0u64 { return t.path.clone() }
+    "Без названия"
+}
+
+pub fn track_chip(t: library_guard.TrackReport) -> str {
+    if t.status == "ok" {
+        if t.warnings.len() > 0u64 { return "${t.warnings.len()} предупр." }
+        return "ОК"
+    }
+    if t.status == "fixable" { return "${t.changes.len()} ${changes_word(t.changes.len())}" }
+    if t.status == "unreadable" { return "битый" }
+    if t.status == "no_id3" { return "нет ID3" }
+    if t.status == "unsupported" { return "не MP3" }
+    t.status.clone()
+}
+
+/// Long status label for the detail header chip.
+pub fn status_label(t: library_guard.TrackReport) -> str {
+    if t.status == "ok" {
+        if t.warnings.len() > 0u64 { return "В порядке · есть замечания" }
+        return "В порядке"
+    }
+    if t.status == "fixable" { return "Можно исправить" }
+    if t.status == "unreadable" { return "Битый файл" }
+    if t.status == "no_id3" { return "Нет ID3-тега" }
+    if t.status == "unsupported" { return "Не поддерживается" }
+    t.status.clone()
+}
+
+/// Format + container chip in the detail path card: `MP3 · ID3v2.4`, `FLAC · Vorbis`, or the error state.
+pub fn format_chip(t: library_guard.TrackReport) -> str {
+    let fmt = if t.format == "flac" { "FLAC" } else if t.format == "mp3" { "MP3" } else { t.format.clone() }
+    if t.status == "unreadable" { return "${fmt} · не читается" }
+    if t.status == "unsupported" { return "${fmt} · не поддерживается" }
+    if t.status == "no_id3" { return "${fmt} · нет ID3" }
+    if t.format == "flac" { return "FLAC · Vorbis" }
+    if t.id3_version == "2.4" { return "MP3 · ID3v2.4" }
+    if t.id3_version == "2.3" { return "MP3 · ID3v2.3" }
+    if t.id3_version.len() > 0u64 { return "MP3 · ID3v${t.id3_version}" }
+    "MP3"
+}
+
+/// Human Russian text for an issue code.
+pub fn issue_label(code: str) -> str {
+    match code {
+        "mb_id_missing" => "Нет MusicBrainz Album Id"
+        "mb_id_mismatch" => "MusicBrainz Album Id не совпадает с каноническим"
+        "date_non_year" => "Год записан не в формате ГГГГ"
+        "artist_needs_norm" => "Исполнитель с тесным слэшем или feat."
+        "album_empty" => "Пустой альбом — будет «Singles»"
+        "title_empty" => "Пустое название — берётся из имени файла"
+        "title_leading_number" => "Номер трека в начале названия"
+        "disc_empty" => "Не указан номер диска — будет «1/1»"
+        "spam_meta" => "Спам или лишние пробелы в тегах"
+        "spam_url" => "Спам-ссылка в тегах"
+        "missing_album_artist" => "Не указан Album Artist"
+        _ => code.clone()
+    }
+}
+
+/// Human Russian text for a warning code.
+pub fn warning_label(code: str) -> str {
+    match code {
+        "missing_year" => "Нет года — не восстанавливается"
+        "date_non_year" => "Год не распознан — не исправляется автоматически"
+        "track_total_present" => "Номер трека в формате n/total — не меняется"
+        "tpe2_collab" => "Коллаборация в Album Artist — не меняется"
+        "spam_url" => "Ссылка vk.com в тегах — только предупреждение"
+        "missing_artist" => "Не указан исполнитель"
+        "missing_album_artist" => "Не указан Album Artist"
+        "missing_title" => "Не указано название"
+        "id3v1_present" => "Есть устаревший ID3v1 — не трогается"
+        _ => code.clone()
+    }
+}
+
+/// Compact warning name for the summary card subtitle.
+pub fn warning_short(code: str) -> str {
+    match code {
+        "missing_year" => "нет года"
+        "date_non_year" => "год не ГГГГ"
+        "track_total_present" => "трек n/total"
+        "tpe2_collab" => "коллаб в Album Artist"
+        "spam_url" => "спам-ссылки"
+        "missing_artist" => "нет исполнителя"
+        "missing_album_artist" => "нет Album Artist"
+        "missing_title" => "нет названия"
+        "id3v1_present" => "ID3v1"
+        _ => code.clone()
+    }
+}
+
+/// Human Russian explanation of an ID3 frame or Vorbis comment key (case-insensitive).
+pub fn frame_hint(frame: str) -> str {
+    let f = std.text.lower(frame)
+    match f {
+        "tpe1" | "artist" => "Исполнитель"
+        "tpe2" | "albumartist" => "Альбомный исполнитель"
+        "talb" | "album" => "Альбом"
+        "tit2" | "title" => "Название"
+        "trck" | "tracknumber" => "Номер трека"
+        "tpos" | "discnumber" => "Диск"
+        "tdrc" | "date" | "year" | "tyer" => "Год"
+        "txxx:musicbrainz album id" | "musicbrainz_albumid" | "musicbrainz album id" => "ID альбома"
+        _ => "Тег"
+    }
+}
+
+/// Russian explanation for core `TrackReport.error` strings; unknown messages pass through.
+pub fn error_label(err: str) -> str {
+    match err {
+        "" => "Причина не указана"
+        "empty file" => "Файл пустой (0 байт)"
+        "not an MP3/ID3v2 file" => "Внутри не MP3/ID3v2 (например, текст LRC)"
+        "missing ID3v2 tag" => "В файле нет ID3v2-тега"
+        "truncated ID3 header" => "Обрезанный заголовок ID3"
+        "file too small" => "Файл слишком мал для ID3"
+        "not a regular file" => "Это не обычный файл"
+        "not a FLAC file (missing fLaC magic)" => "Это не FLAC: нет сигнатуры fLaC"
+        "truncated metadata block header" => "Обрезанный заголовок метаданных FLAC"
+        "metadata block overruns file" => "Блок метаданных выходит за размер файла"
+        "missing VORBIS_COMMENT block" => "Нет блока VORBIS_COMMENT"
+        "STREAMINFO must be the first block" => "STREAMINFO должен быть первым блоком"
+        "STREAMINFO must be 34 bytes" => "STREAMINFO должен занимать 34 байта"
+        "invalid metadata block type 127" => "Недопустимый тип блока метаданных"
+        _ => err.clone()
+    }
+}

@@ -1,0 +1,139 @@
+/// Entry point and window loop for the library-guard GUI.
+///
+/// `ui.run` / `Window.run_with` call `draw` and `on` without effect capabilities, so the GUI drives
+/// the same public pkg/ui loop pieces itself: `Scene.step_host_with` + `Window.present` for frames
+/// and `Window.poll_inputs_with` for events. `update` only sets `App.pending`; after the indicator
+/// frame ("Сканирую…" / "Применяю…") has been presented, the loop runs the blocking core call
+/// (`scan_root` / `fix_root`) in this scope and forces one redraw with the real result.
+namespace library_guard.gui
+
+fn print_help() -> u8 needs { std.sys.Stdio } {
+    try {
+        std.sys.Stdio.write_out(launch_usage())?
+        0u8
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("library-guard-gui: ${kind.message()}: ${path}")
+            1u8
+        },
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let args = std.os.args()
+    let launch = parse_launch(args)
+    if launch.help { return print_help() }
+    if launch.error.len() > 0u64 {
+        std.sys.Stdio.eprintln("library-guard-gui: ${launch.error}")
+        std.sys.Stdio.eprintln(launch_usage())
+        return 2u8
+    }
+    provide { ui.WindowHost } { run_gui(launch) }
+}
+
+fn step_and_present(mut sh: ui.Window, mut w: ui.Scene<Msg>, app: App, last_active: bool) -> bool needs { ui.WindowHost } {
+    let kind = ui.Scene.step_host_with(mut w, app, mut sh, draw)
+    let active = w.wants_frame()
+    if !(kind is ui.engine.FrameKind.Idle) || sh.has_pending_submit() || (last_active && !active) {
+        let _ = ui.Window.present(mut sh, mut w, kind, active)
+        return active
+    }
+    last_active
+}
+
+fn run_gui(launch: Launch) -> u8 needs { ui.WindowHost, std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let mode = ui.SurfaceMode.Standard { min_w_pt: 1140.0, min_h_pt: 680.0 }
+    let sh = ui.Window.open(1180.0, 760.0, "library-guard", ui.tokens.Theme.Dark, mode)
+    if !sh.is_open() { return 2u8 }
+    defer sh.close()
+    let w = ui.Scene.new<Msg>(1180.0, 760.0)
+    let state = App.new(launch.path)
+    let ev_buf: buf<ui.engine.HostEvent> = std.buf.filled<ui.engine.HostEvent>(32u64, ui.engine.HostEvent { kind: 0u32, mods: 0u32, a: 0, b: 0, t_ns: 0u64 })
+    let last_active = step_and_present(mut sh, mut w, state, false)
+    loop {
+        let into: [ui.engine.HostEvent] = std.buf.slice_mut<ui.engine.HostEvent>(mut ev_buf, 0u64, 32u64)
+        let alive = sh.poll_inputs_with(16u64, mut into, mut w, mut state, ui.OutlineText {}, draw, update)
+        if !alive || w.quit { break }
+        // Present whatever the routed batch drew (hover/press, dialog open, "Сканирую…" indicator).
+        last_active = step_and_present(mut sh, mut w, state, last_active)
+        if state.pending != Effect.None {
+            let eff = state.pending
+            match eff {
+                .Scan => run_scan(mut state)
+                .Apply => run_apply(mut state)
+                .None => {}
+            }
+            // The report/counters changed outside the event path: rebuild and show the result now.
+            ui.Scene.invalidate(mut w)
+            last_active = step_and_present(mut sh, mut w, state, last_active)
+        }
+    }
+    0u8
+}
+
+fn try_scan(root: str) -> Result<library_guard.ScanReport, str> needs { std.sys.Fs } {
+    try {
+        .Ok(library_guard.scan_root(root)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err("${kind.message()}: ${path}"),
+    }
+}
+
+/// Backup dir preview for the dialog; if it cannot be computed the dialog says so and `fix_root`
+/// chooses the directory itself (empty `backup_arg`).
+fn try_backup_preview(root: str) -> Option<str> needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    try {
+        .Some(library_guard.default_backup_dir(root)?)
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("library-guard-gui: backup preview failed: ${kind.message()}: ${path}")
+            .None
+        },
+    }
+}
+
+fn preview_or_empty(root: str) -> str needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    match try_backup_preview(root) {
+        .Some(v) => v
+        .None => ""
+    }
+}
+
+fn try_fix(root: str, backup_arg: str) -> Result<library_guard.FixReport, str> needs { std.sys.Fs, std.sys.Clock } {
+    try {
+        .Ok(library_guard.fix_root(root, true, "", backup_arg)?)
+    } catch {
+        std.sys.IoError { kind, path } => .Err("ошибка ввода-вывода: ${kind.message()}: ${path}"),
+        library_guard.GuardError { msg } => .Err(msg.clone()),
+    }
+}
+
+fn run_scan(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let root = s.path.clone()
+    match try_scan(root) {
+        .Ok(rep) => {
+            let preview = preview_or_empty(root)
+            scan_done(mut s, move rep, preview)
+        }
+        .Err(message) => scan_failed(mut s, "Папка недоступна: ${message}"),
+    }
+}
+
+fn run_apply(mut s: App) needs { std.sys.Fs, std.sys.Clock, std.sys.Stdio } {
+    let root = s.path.clone()
+    // The dialog showed this exact real path (from default_backup_dir); pass it so preview == fact.
+    let backup_arg = s.backup_dir.clone()
+    match try_fix(root, backup_arg) {
+        .Err(message) => apply_failed(mut s, message),
+        .Ok(fr) => {
+            let rep_opt: Option<library_guard.ScanReport> = .None
+            let rescan_error = ""
+            match try_scan(root) {
+                .Ok(rep) => { rep_opt = .Some(move rep) }
+                .Err(m) => { rescan_error = "Папка недоступна: ${m}" }
+            }
+            let preview = preview_or_empty(root)
+            apply_finished(mut s, fr, move rep_opt, preview, rescan_error)
+        }
+    }
+}

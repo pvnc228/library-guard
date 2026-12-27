@@ -1,0 +1,646 @@
+﻿namespace library_guard
+
+fn test_audio() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let f: u64 = 0
+    while f < 3u64 {
+        b.push_byte(0xFFu8)
+        b.push_byte(0xFBu8)
+        b.push_byte(0x90u8)
+        b.push_byte(0x00u8)
+        let k: u64 = 4u64
+        while k < 417u64 {
+            b.push_byte(0u8)
+            k += 1
+        }
+        f += 1
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn make_frame(version: u8, id: str, flags: u16, payload: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(id)
+    if version == 4u8 {
+        let n: u64 = payload.len()
+        b.push_byte(((n >> 21u64) & 0x7Fu64).to_u8())
+        b.push_byte(((n >> 14u64) & 0x7Fu64).to_u8())
+        b.push_byte(((n >> 7u64) & 0x7Fu64).to_u8())
+        b.push_byte((n & 0x7Fu64).to_u8())
+    } else {
+        b.push_u32_be(payload.len().to_u32())
+    }
+    b.push_u16_be(flags)
+    b.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn make_tag(version: u8, frames: [Vec<u8>], padding: u64) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for i in 0..frames.len() {
+        body.push_bytes(frames[i].view_of())
+    }
+    let z: u64 = 0
+    while z < padding {
+        body.push_byte(0u8)
+        z += 1
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("ID3")
+    b.push_byte(version)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    let n: u64 = body.len()
+    b.push_byte(((n >> 21u64) & 0x7Fu64).to_u8())
+    b.push_byte(((n >> 14u64) & 0x7Fu64).to_u8())
+    b.push_byte(((n >> 7u64) & 0x7Fu64).to_u8())
+    b.push_byte((n & 0x7Fu64).to_u8())
+    b.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn make_file(version: u8, frames: [Vec<u8>], padding: u64, audio: [u8]) -> Vec<u8> {
+    let tag = make_tag(version, frames, padding)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(tag.view_of())
+    out.push_bytes(audio)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn payload_utf8(s: str) -> Vec<u8> {
+    encode_text_frame(4u8, s)
+}
+
+fn payload_utf16(s: str) -> Vec<u8> {
+    encode_text_frame(3u8, s)
+}
+
+fn payload_latin1(s: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0u8)
+    b.push_str(s)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn payload_apic() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0u8)
+    b.push_str("image/jpeg")
+    b.push_byte(0u8)
+    b.push_byte(3u8)
+    b.push_byte(0u8)
+    b.push_bytes([0xFFu8, 0xD8u8, 0xFFu8, 0xD9u8])
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn payload_uslt() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(3u8)
+    b.push_str("eng")
+    b.push_str("line one\nline two")
+    b.push_byte(0u8)
+    b.push_str("")
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn payload_priv() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("library-guard-test")
+    b.push_byte(0u8)
+    b.push_bytes([1u8, 2u8, 3u8])
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn has_change(changes: Vec<Change>, frame: str, before: str, after: str) -> bool {
+    for i in 0..changes.len() {
+        if changes[i].frame == frame && changes[i].before == before && changes[i].after == after {
+            return true
+        }
+    }
+    false
+}
+
+fn has_code(codes: Vec<str>, code: str) -> bool {
+    for i in 0..codes.len() {
+        if codes[i] == code { return true }
+    }
+    false
+}
+
+fn find_frame(frames: Vec<Frame>, id: str) -> Option<Vec<u8>> {
+    for i in 0..frames.len() {
+        if frames[i].id == id {
+            return .Some(frames[i].payload.clone())
+        }
+    }
+    .None
+}
+
+fn count_frames(frames: Vec<Frame>, id: str) -> u64 {
+    let n: u64 = 0
+    for i in 0..frames.len() {
+        if frames[i].id == id { n += 1 }
+    }
+    n
+}
+
+test "decode_text_frame all encodings" {
+    let latin: Vec<u8> = [0u8, 65u8, 0xE9u8]
+    let d0 = decode_text_frame(latin.view_of())
+    assert d0.ok && d0.text == "A\u{00E9}"
+    let u16le: Vec<u8> = [1u8, 0xFFu8, 0xFEu8, 0x41u8, 0x00u8, 0xE9u8, 0x00u8]
+    let d1 = decode_text_frame(u16le.view_of())
+    assert d1.ok && d1.text == "A\u{00E9}"
+    let u16be: Vec<u8> = [1u8, 0xFEu8, 0xFFu8, 0x04u8, 0x1Fu8]
+    let d2 = decode_text_frame(u16be.view_of())
+    assert d2.ok && d2.text == "П"
+    let be2: Vec<u8> = [2u8, 0x04u8, 0x1Fu8, 0x04u8, 0x3Eu8]
+    let d3 = decode_text_frame(be2.view_of())
+    assert d3.ok && d3.text == "По"
+    let utf8p: Vec<u8> = payload_utf8("Привет")
+    let d4 = decode_text_frame(utf8p.view_of())
+    assert d4.ok && d4.text == "Привет"
+    let pair: Vec<u8> = [2u8, 0xD8u8, 0x3Du8, 0xDEu8, 0x00u8]
+    let d5 = decode_text_frame(pair.view_of())
+    assert d5.ok && d5.text == "\u{1F600}" && d5.text.len() == 4u64
+    // trailing NUL terminators are not data (present in the real library), embedded NULs remain
+    let utf8_term: Vec<u8> = [3u8, 65u8, 66u8, 0u8]
+    let d6 = decode_text_frame(utf8_term.view_of())
+    assert d6.ok && d6.text == "AB"
+    let u16_term: Vec<u8> = [1u8, 0xFEu8, 0xFFu8, 0x04u8, 0x1Fu8, 0x00u8, 0x00u8]
+    let d7 = decode_text_frame(u16_term.view_of())
+    assert d7.ok && d7.text == "П"
+    let embedded: Vec<u8> = [3u8, 65u8, 0u8, 66u8]
+    let d8 = decode_text_frame(embedded.view_of())
+    assert d8.ok && d8.text == "A\u{0000}B" && clean_meta(d8.text) == "AB"
+    let txxx_term: Vec<u8> = [3u8, 77u8, 0u8, 97u8, 0u8]
+    let x = decode_txxx_frame(txxx_term.view_of())
+    assert x.ok && x.desc == "M" && x.value == "a"
+}
+
+test "decode invalid text frames" {
+    let e: Vec<u8> = []
+    assert !decode_text_frame(e.view_of()).ok
+    let enc9: Vec<u8> = [9u8, 65u8]
+    assert !decode_text_frame(enc9.view_of()).ok
+    let badutf: Vec<u8> = [3u8, 0xFFu8]
+    assert !decode_text_frame(badutf.view_of()).ok
+    let nobom: Vec<u8> = [1u8, 0x41u8, 0x00u8]
+    assert !decode_text_frame(nobom.view_of()).ok
+    let odd: Vec<u8> = [1u8, 0xFEu8, 0xFFu8, 0x00u8]
+    assert !decode_text_frame(odd.view_of()).ok
+    let unpaired: Vec<u8> = [1u8, 0xFEu8, 0xFFu8, 0xD8u8, 0x00u8]
+    assert !decode_text_frame(unpaired.view_of()).ok
+    let lone_low: Vec<u8> = [2u8, 0xDCu8, 0x00u8]
+    assert !decode_text_frame(lone_low.view_of()).ok
+    let no_term: Vec<u8> = [3u8]
+    assert !decode_txxx_frame(no_term.view_of()).ok
+}
+
+test "encode roundtrip utf8 and utf16 with surrogate" {
+    let s = "Привет \u{1F600} мир"
+    let p4 = encode_text_frame(4u8, s)
+    let d4 = decode_text_frame(p4.view_of())
+    assert d4.ok && d4.text == s && p4[0] == 3u8
+    let p3 = encode_text_frame(3u8, s)
+    assert p3[0] == 1u8 && p3[1] == 0xFEu8 && p3[2] == 0xFFu8
+    let d3 = decode_text_frame(p3.view_of())
+    assert d3.ok && d3.text == s
+    let t4 = encode_txxx_frame(4u8, "MusicBrainz Album Id", "abc-123")
+    let x4 = decode_txxx_frame(t4.view_of())
+    assert x4.ok && x4.desc == "MusicBrainz Album Id" && x4.value == "abc-123"
+    let t3 = encode_txxx_frame(3u8, "MusicBrainz Album Id", "Платина")
+    assert t3[0] == 1u8 && t3[1] == 0xFEu8 && t3[2] == 0xFFu8
+    let x3 = decode_txxx_frame(t3.view_of())
+    assert x3.ok && x3.desc == "MusicBrainz Album Id" && x3.value == "Платина"
+}
+
+test "header edge statuses without traps" {
+    let empty: Vec<u8> = []
+    let a0 = analyze_file_bytes(empty.view_of(), "x.mp3")
+    assert a0.analysis.status == "unreadable" && a0.analysis.error == "empty file"
+
+    let lrc = std.bytes.of_str("[00:00.70] Yeah,")
+    let a1 = analyze_file_bytes(lrc.view_of(), "x.mp3")
+    assert a1.analysis.status == "unreadable" && a1.analysis.error.len() > 0u64
+
+    let audio = test_audio()
+    let a2 = analyze_file_bytes(audio.view_of(), "x.mp3")
+    assert a2.header.status == "no_id3" && a2.analysis.status == "no_id3"
+
+    let h22: Vec<u8> = [73u8, 68u8, 51u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    let a3 = analyze_file_bytes(h22.view_of(), "x.mp3")
+    assert a3.analysis.status == "unsupported" && a3.analysis.error.contains("2.2")
+
+    let mutflag = make_tag(4u8, [], 0u64)
+    mutflag[5] = 0x40u8
+    let a4 = analyze_file_bytes(mutflag.view_of(), "x.mp3")
+    assert a4.analysis.status == "unsupported" && a4.analysis.version == "2.4"
+
+    let mutsize = make_tag(4u8, [], 0u64)
+    mutsize[6] = 0x01u8
+    mutsize[9] = 0x00u8
+    let a5 = analyze_file_bytes(mutsize.view_of(), "x.mp3")
+    assert a5.analysis.status == "unreadable" && a5.analysis.error == "ID3 tag exceeds file size"
+
+    let badpad = make_tag(4u8, [], 8u64)
+    badpad[12] = 1u8
+    let a6 = analyze_file_bytes(badpad.view_of(), "x.mp3")
+    assert a6.analysis.status == "unreadable" && a6.analysis.error.contains("non-zero")
+}
+
+test "unsupported and malformed target frames" {
+    let audio = test_audio()
+    let flagged = make_file(4u8, [make_frame(4u8, "TPE1", 1u16, payload_utf8("X"))], 16u64, audio.view_of())
+    let a1 = analyze_file_bytes(flagged.view_of(), "x.mp3")
+    assert a1.analysis.status == "unsupported" && a1.analysis.error.contains("TPE1")
+
+    let badtxxx = make_file(4u8, [make_frame(4u8, "TXXX", 0u16, [3u8])], 16u64, audio.view_of())
+    let a2 = analyze_file_bytes(badtxxx.view_of(), "x.mp3")
+    assert a2.analysis.status == "unreadable" && a2.analysis.error.contains("TXXX")
+
+    let dup = make_file(
+        4u8,
+        [
+            make_frame(4u8, "TPE1", 0u16, payload_utf8("A")),
+            make_frame(4u8, "TPE1", 0u16, payload_utf8("B")),
+        ],
+        16u64,
+        audio.view_of(),
+    )
+    let a3 = analyze_file_bytes(dup.view_of(), "x.mp3")
+    assert a3.analysis.status == "unsupported" && a3.analysis.error.contains("duplicate")
+}
+
+test "v2.4 fixture planned and rebuilt with foreign frames intact" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("og buda / платина")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("og buda")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("FREERIO 3")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("7. 404Error")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("7")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("2024")),
+        make_frame(4u8, "TXXX", 0u16, encode_txxx_frame(4u8, "MusicBrainz Album Id", "00000000-0000-0000-0000-000000000000").view_of()),
+        make_frame(4u8, "APIC", 0u16, payload_apic().view_of()),
+        make_frame(4u8, "USLT", 0u16, payload_uslt().view_of()),
+        make_frame(4u8, "PRIV", 0u16, payload_priv().view_of()),
+        make_frame(4u8, "XABC", 0u16, [9u8, 8u8, 7u8, 6u8, 5u8]),
+    ]
+    let orig = make_file(4u8, frames, 16u64, audio.view_of())
+    let name = "01. Track One.mp3"
+    let fa = analyze_file_bytes(orig.view_of(), name)
+    assert fa.header.status == "ok" && fa.header.major == 4u8 && fa.header.version == "2.4"
+    let a = fa.analysis
+    assert a.status == "fixable"
+    assert has_code(a.issues, "title_leading_number")
+    assert has_code(a.issues, "disc_empty")
+    assert has_code(a.issues, "mb_id_mismatch")
+    assert a.changes.len() == 3u64
+    let want_mb = mb_album_id("og buda", "FREERIO 3")
+    assert has_change(a.changes, "TIT2", "7. 404Error", "404Error")
+    assert has_change(a.changes, "TPOS", "", "1/1")
+    assert has_change(a.changes, "TXXX:MusicBrainz Album Id", "00000000-0000-0000-0000-000000000000", want_mb)
+
+    let old_tag_size = fa.header.tag_size
+    let br = build_new_file(orig, name)
+    assert br.ok && br.changed
+    let nb: [u8] = br.bytes.view_of()
+    let fnew = analyze_file_bytes(nb, name)
+    assert fnew.header.status == "ok" && fnew.header.major == 4u8 && fnew.header.version == "2.4"
+    assert nb[4] == 0u8 && nb[5] == 0u8
+    assert fnew.header.tag_size == old_tag_size
+    let na = fnew.analysis
+    assert na.status == "ok"
+    assert na.title == "404Error" && na.disc == "1/1" && na.mb_album_id == want_mb
+    assert na.artist == "og buda / платина" && na.album_artist == "og buda" && na.album == "FREERIO 3"
+    assert na.track == "7" && na.year == "2024"
+    // foreign payloads byte-for-byte and order preserved
+    assert bytes_equal(find_frame(na.frames, "APIC") ?? [], payload_apic().view_of())
+    assert bytes_equal(find_frame(na.frames, "USLT") ?? [], payload_uslt().view_of())
+    assert bytes_equal(find_frame(na.frames, "PRIV") ?? [], payload_priv().view_of())
+    let ux: Vec<u8> = [9u8, 8u8, 7u8, 6u8, 5u8]
+    assert bytes_equal(find_frame(na.frames, "XABC") ?? [], ux.view_of())
+    // frame order: TPE1 TPE2 TALB TIT2 TRCK TDRC TXXX APIC USLT PRIV XABC TPOS
+    assert na.frames.len() == 12u64
+    assert na.frames[0].id == "TPE1" && na.frames[7].id == "APIC" && na.frames[11].id == "TPOS"
+    // audio tail unchanged
+    let o_tail: [u8] = orig.view_of()[10u64 + old_tag_size..]
+    let n_tail: [u8] = nb[10u64 + fnew.header.tag_size..]
+    assert bytes_equal(o_tail, n_tail) && bytes_equal(n_tail, audio.view_of())
+    // idempotent: a second build is a no-op
+    let br2 = build_new_file(br.bytes, name)
+    assert br2.ok && !br2.changed
+}
+
+test "v2.3 stays v2.3 with TYER and UTF-16 writes" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(3u8, "TPE1", 0u16, payload_utf16("OG Buda")),
+        make_frame(3u8, "TPE2", 0u16, payload_utf16("OG Buda")),
+        make_frame(3u8, "TALB", 0u16, payload_utf16("FREERIO 3")),
+        make_frame(3u8, "TIT2", 0u16, payload_utf16("1111. Сайфер")),
+        make_frame(3u8, "TRCK", 0u16, payload_utf16("2")),
+        make_frame(3u8, "TYER", 0u16, payload_utf16("2024")),
+        make_frame(3u8, "APIC", 0u16, payload_apic().view_of()),
+        make_frame(3u8, "USLT", 0u16, payload_uslt().view_of()),
+    ]
+    let orig = make_file(3u8, frames, 16u64, audio.view_of())
+    let name = "02. Сайфер.mp3"
+    let fa = analyze_file_bytes(orig.view_of(), name)
+    assert fa.header.status == "ok" && fa.header.major == 3u8 && fa.header.version == "2.3"
+    let a = fa.analysis
+    assert a.status == "fixable"
+    assert has_code(a.issues, "title_leading_number")
+    assert has_code(a.issues, "disc_empty")
+    assert has_code(a.issues, "mb_id_missing")
+    assert a.changes.len() == 3u64
+    let want_mb = mb_album_id("OG Buda", "FREERIO 3")
+    assert has_change(a.changes, "TIT2", "1111. Сайфер", "Сайфер")
+    assert has_change(a.changes, "TPOS", "", "1/1")
+    assert has_change(a.changes, "TXXX:MusicBrainz Album Id", "", want_mb)
+    let old_tag_size = fa.header.tag_size
+    let br = build_new_file(orig, name)
+    assert br.ok && br.changed
+    let nb: [u8] = br.bytes.view_of()
+    let fnew = analyze_file_bytes(nb, name)
+    assert fnew.header.major == 3u8 && fnew.header.version == "2.3"
+    let na = fnew.analysis
+    assert na.status == "ok"
+    assert na.title == "Сайфер" && na.disc == "1/1" && na.mb_album_id == want_mb
+    assert na.track == "2" && na.year == "2024"
+    // every target frame in v2.3 uses UTF-16 with BOM
+    let t = find_frame(na.frames, "TIT2") ?? []
+    assert t[0] == 1u8 && t[1] == 0xFEu8 && t[2] == 0xFFu8
+    let tp = find_frame(na.frames, "TPOS") ?? []
+    assert tp[0] == 1u8 && tp[1] == 0xFEu8 && tp[2] == 0xFFu8
+    let tx = find_frame(na.frames, "TXXX") ?? []
+    assert tx[0] == 1u8 && tx[1] == 0xFEu8 && tx[2] == 0xFFu8
+    assert decode_txxx_frame(tx.view_of()).value == want_mb
+    // TDRC must not appear in a v2.3 file
+    assert count_frames(na.frames, "TDRC") == 0u64
+    assert na.year == "2024"
+    // foreign frames preserved
+    assert bytes_equal(find_frame(na.frames, "APIC") ?? [], payload_apic().view_of())
+    assert bytes_equal(find_frame(na.frames, "USLT") ?? [], payload_uslt().view_of())
+    let o_tail: [u8] = orig.view_of()[10u64 + old_tag_size..]
+    let n_tail: [u8] = nb[10u64 + fnew.header.tag_size..]
+    assert bytes_equal(o_tail, n_tail)
+    let br2 = build_new_file(br.bytes, name)
+    assert br2.ok && !br2.changed
+}
+
+test "v2.3 TYER normalization and missing year not invented" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(3u8, "TPE1", 0u16, payload_utf16("A")),
+        make_frame(3u8, "TPE2", 0u16, payload_utf16("A")),
+        make_frame(3u8, "TALB", 0u16, payload_utf16("Singles")),
+        make_frame(3u8, "TIT2", 0u16, payload_utf16("T")),
+        make_frame(3u8, "TRCK", 0u16, payload_utf16("1")),
+        make_frame(3u8, "TYER", 0u16, payload_utf16("2024-05-01")),
+        make_frame(3u8, "TPOS", 0u16, payload_utf16("1/1")),
+        make_frame(3u8, "TXXX", 0u16, encode_txxx_frame(3u8, "MusicBrainz Album Id", mb_album_id("A", "Singles")).view_of()),
+    ]
+    let orig = make_file(3u8, frames, 16u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), "t.mp3")
+    assert fa.analysis.status == "fixable"
+    assert has_change(fa.analysis.changes, "TYER", "2024-05-01", "2024")
+    assert has_code(fa.analysis.issues, "date_non_year")
+    let br = build_new_file(orig, "t.mp3")
+    assert br.ok && br.changed
+    let fnew = analyze_file_bytes(br.bytes.view_of(), "t.mp3")
+    assert fnew.analysis.status == "ok" && fnew.analysis.year == "2024"
+    assert count_frames(fnew.analysis.frames, "TDRC") == 0u64
+    assert count_frames(fnew.analysis.frames, "TYER") == 1u64
+
+    let frames2: Vec<Vec<u8>> = [
+        make_frame(3u8, "TPE1", 0u16, payload_utf16("A")),
+        make_frame(3u8, "TPE2", 0u16, payload_utf16("A")),
+        make_frame(3u8, "TALB", 0u16, payload_utf16("Singles")),
+        make_frame(3u8, "TIT2", 0u16, payload_utf16("T")),
+        make_frame(3u8, "TRCK", 0u16, payload_utf16("1")),
+        make_frame(3u8, "TPOS", 0u16, payload_utf16("1/1")),
+        make_frame(3u8, "TXXX", 0u16, encode_txxx_frame(3u8, "MusicBrainz Album Id", mb_album_id("A", "Singles")).view_of()),
+    ]
+    let orig2 = make_file(3u8, frames2, 16u64, audio.view_of())
+    let fa2 = analyze_file_bytes(orig2.view_of(), "t.mp3")
+    assert fa2.analysis.status == "ok"
+    assert has_code(fa2.analysis.warnings, "missing_year")
+    assert !has_code(fa2.analysis.issues, "date_non_year")
+}
+
+test "rules TALB TIT2 TDRC TPOS TPE1 and warnings" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("i61/tuborosho")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("Tyler, The Creator")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("  ")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("  Song - SpotubeDL.com ")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("3/12")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("2026-08-12")),
+    ]
+    let orig = make_file(4u8, frames, 16u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), "x.mp3")
+    let a = fa.analysis
+    assert a.status == "fixable"
+    assert has_code(a.issues, "artist_needs_norm")
+    assert has_code(a.issues, "album_empty")
+    assert has_code(a.issues, "spam_meta")
+    assert has_code(a.issues, "date_non_year")
+    assert has_code(a.issues, "disc_empty")
+    assert has_code(a.issues, "mb_id_missing")
+    assert has_code(a.warnings, "track_total_present")
+    assert !has_code(a.warnings, "tpe2_collab")
+    assert !has_code(a.warnings, "spam_url")
+    assert has_change(a.changes, "TPE1", "i61/tuborosho", "i61 / tuborosho")
+    assert has_change(a.changes, "TALB", "  ", "Singles")
+    assert has_change(a.changes, "TIT2", "  Song - SpotubeDL.com ", "Song")
+    assert has_change(a.changes, "TDRC", "2026-08-12", "2026")
+    assert has_change(a.changes, "TPOS", "", "1/1")
+    assert has_change(a.changes, "TXXX:MusicBrainz Album Id", "", mb_album_id("Tyler, The Creator", "Singles"))
+    let br = build_new_file(orig, "x.mp3")
+    assert br.ok && br.changed
+    let fnew = analyze_file_bytes(br.bytes.view_of(), "x.mp3")
+    assert fnew.analysis.status == "ok"
+    assert fnew.analysis.artist == "i61 / tuborosho"
+    assert fnew.analysis.album_artist == "Tyler, The Creator"
+    assert fnew.analysis.album == "Singles" && fnew.analysis.title == "Song"
+    assert fnew.analysis.year == "2026" && fnew.analysis.track == "3/12" && fnew.analysis.disc == "1/1"
+
+    // warnings: spam url, tpe2 collab, missing artist, missing year, unfixable date
+    let frames2: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("A / B & C")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("Alb [vk.com/x]")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("T")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("1")),
+        make_frame(4u8, "TPOS", 0u16, payload_utf8("1/1")),
+        make_frame(4u8, "TXXX", 0u16, encode_txxx_frame(4u8, "MusicBrainz Album Id", mb_album_id("A / B & C", "Alb [vk.com/x]")).view_of()),
+    ]
+    let orig2 = make_file(4u8, frames2, 16u64, audio.view_of())
+    let w = analyze_file_bytes(orig2.view_of(), "x.mp3").analysis
+    assert w.status == "ok"
+    assert has_code(w.warnings, "spam_url")
+    assert has_code(w.warnings, "tpe2_collab")
+    assert has_code(w.warnings, "missing_artist")
+    assert has_code(w.warnings, "missing_year")
+
+    let frames3: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("Singles")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("T")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("1")),
+        make_frame(4u8, "TPOS", 0u16, payload_utf8("1/1")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("no digits")),
+        make_frame(4u8, "TXXX", 0u16, encode_txxx_frame(4u8, "MusicBrainz Album Id", mb_album_id("A", "Singles")).view_of()),
+    ]
+    let w2 = analyze_file_bytes(make_file(4u8, frames3, 16u64, audio.view_of()).view_of(), "x.mp3").analysis
+    assert w2.status == "ok" && has_code(w2.warnings, "date_non_year") && !has_code(w2.issues, "date_non_year")
+}
+
+test "leading number fills empty TRCK only when absent" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("Singles")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("1111. Сайфер")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("2024")),
+        make_frame(4u8, "TPOS", 0u16, payload_utf8("1/1")),
+        make_frame(4u8, "TXXX", 0u16, encode_txxx_frame(4u8, "MusicBrainz Album Id", mb_album_id("A", "Singles")).view_of()),
+    ]
+    let orig = make_file(4u8, frames, 16u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), "x.mp3")
+    assert fa.analysis.status == "fixable"
+    assert has_change(fa.analysis.changes, "TIT2", "1111. Сайфер", "Сайфер")
+    assert has_change(fa.analysis.changes, "TRCK", "", "1111")
+    let br = build_new_file(orig, "x.mp3")
+    assert br.ok && br.changed
+    let fnew = analyze_file_bytes(br.bytes.view_of(), "x.mp3")
+    assert fnew.analysis.status == "ok" && fnew.analysis.track == "1111" && fnew.analysis.title == "Сайфер"
+    assert count_frames(fnew.analysis.frames, "TRCK") == 1u64
+}
+
+test "empty title recovers from filename and missing title warns" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("Boulevard Depo")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("Boulevard Depo")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("OTRICALA")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("8")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("2024")),
+        make_frame(4u8, "TPOS", 0u16, payload_utf8("1/1")),
+        make_frame(4u8, "TXXX", 0u16, encode_txxx_frame(4u8, "MusicBrainz Album Id", mb_album_id("Boulevard Depo", "OTRICALA")).view_of()),
+    ]
+    let name = "8. Boulevard Depo - Sitkom.mp3"
+    let orig = make_file(4u8, frames, 16u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), name)
+    assert fa.analysis.status == "fixable"
+    assert has_code(fa.analysis.issues, "title_empty")
+    assert has_change(fa.analysis.changes, "TIT2", "", "Sitkom")
+    let br = build_new_file(orig, name)
+    assert br.ok && br.changed
+    let fnew = analyze_file_bytes(br.bytes.view_of(), name)
+    assert fnew.analysis.status == "ok" && fnew.analysis.title == "Sitkom" && fnew.analysis.track == "8"
+
+    // Unrecoverable filename: title stays empty/missing and is warned.
+    let orig2 = make_file(4u8, frames, 16u64, audio.view_of())
+    let fa2 = analyze_file_bytes(orig2.view_of(), "8. .mp3")
+    assert has_code(fa2.analysis.warnings, "missing_title")
+    assert !has_change(fa2.analysis.changes, "TIT2", "", "Sitkom")
+}
+
+test "empty TPE2 falls back to normalized TPE1 for mb id" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("i61/tuborosho")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("FREERIO 3")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("T")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("1")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("2024")),
+        make_frame(4u8, "TPOS", 0u16, payload_utf8("1/1")),
+    ]
+    let orig = make_file(4u8, frames, 16u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), "x.mp3")
+    let want = mb_album_id("i61 / tuborosho", "FREERIO 3")
+    assert has_change(fa.analysis.changes, "TPE1", "i61/tuborosho", "i61 / tuborosho")
+    assert has_change(fa.analysis.changes, "TXXX:MusicBrainz Album Id", "", want)
+    let br = build_new_file(orig, "x.mp3")
+    assert br.ok && br.changed
+    let fnew = analyze_file_bytes(br.bytes.view_of(), "x.mp3")
+    assert fnew.analysis.status == "ok" && fnew.analysis.mb_album_id == want
+}
+
+test "duplicate MB TXXX frames are rejected as unsupported" {
+    let audio = test_audio()
+    let first = encode_txxx_frame(4u8, "MusicBrainz Album Id", "bad")
+    let second = encode_txxx_frame(4u8, "MusicBrainz Album Id", "keep-me")
+    let frames: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("Singles")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("T")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("1")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("2024")),
+        make_frame(4u8, "TPOS", 0u16, payload_utf8("1/1")),
+        make_frame(4u8, "TXXX", 0u16, first.view_of()),
+        make_frame(4u8, "TXXX", 0u16, second.view_of()),
+    ]
+    let orig = make_file(4u8, frames, 16u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), "x.mp3")
+    assert fa.analysis.status == "unsupported" && fa.analysis.error.contains("duplicate target frame TXXX")
+    let br = build_new_file(orig, "x.mp3")
+    assert !br.ok && !br.changed
+}
+
+test "non-ASCII frame id is unreadable and never built" {
+    let audio = test_audio()
+    let body = std.bytes.Bytes.new()
+    body.push_byte(0xFFu8)
+    body.push_str("ABC")
+    body.push_byte(0u8)
+    body.push_byte(0u8)
+    body.push_byte(0u8)
+    body.push_byte(2u8)
+    body.push_byte(0u8)
+    body.push_byte(0u8)
+    body.push_byte(1u8)
+    body.push_byte(2u8)
+    let frames: Vec<Vec<u8>> = [std.bytes.Bytes.into_vec(move body)]
+    let orig = make_file(4u8, frames, 8u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), "x.mp3")
+    assert fa.analysis.status == "unreadable" && fa.analysis.error.contains("frame id")
+    let br = build_new_file(orig, "x.mp3")
+    assert !br.ok && !br.changed
+}
+
+test "tag growth pads to frames plus 4096" {
+    let audio = test_audio()
+    let frames: Vec<Vec<u8>> = [
+        make_frame(4u8, "TPE1", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TPE2", 0u16, payload_utf8("A")),
+        make_frame(4u8, "TALB", 0u16, payload_utf8("Singles")),
+        make_frame(4u8, "TIT2", 0u16, payload_utf8("T")),
+        make_frame(4u8, "TRCK", 0u16, payload_utf8("1")),
+        make_frame(4u8, "TDRC", 0u16, payload_utf8("2024")),
+    ]
+    let orig = make_file(4u8, frames, 0u64, audio.view_of())
+    let fa = analyze_file_bytes(orig.view_of(), "x.mp3")
+    let old_size = fa.header.tag_size
+    let br = build_new_file(orig, "x.mp3")
+    assert br.ok && br.changed
+    let fnew = analyze_file_bytes(br.bytes.view_of(), "x.mp3")
+    assert fnew.analysis.status == "ok"
+    let frames_len: u64 = 0u64
+    for i in 0..fnew.analysis.frames.len() {
+        frames_len = frames_len + 10u64 + fnew.analysis.frames[i].payload.len()
+    }
+    assert fnew.header.tag_size == frames_len + 4096u64
+    assert fnew.header.tag_size > old_size
+    let n_tail: [u8] = br.bytes.view_of()[10u64 + fnew.header.tag_size..]
+    assert bytes_equal(n_tail, audio.view_of())
+}

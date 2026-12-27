@@ -1,0 +1,1273 @@
+namespace library_guard
+
+struct FtBlock {
+    pub btype: u8,
+    pub body: Vec<u8>,
+}
+
+fn ft_streaminfo() -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(34u64)
+    let i: u64 = 0u64
+    while i < 34u64 {
+        b.push_byte((i * 7u64 + 3u64).to_u8())
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ft_audio() -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(256u64)
+    let i: u64 = 0u64
+    while i < 256u64 {
+        b.push_byte(((i * 37u64 + 11u64) & 0xFFu64).to_u8())
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ft_padding(n: u64) -> Vec<u8> {
+    let b = std.bytes.Bytes.zeroed(n)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ft_raw(key: str, val: str) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(key)
+    b.push_byte(61u8)
+    b.push_str(val)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ft_vc_body(vendor: str, entries: Vec<Vec<u8>>) -> Vec<u8> {
+    let b = std.bytes.Bytes.with_capacity(64u64)
+    b.push_u32_le(vendor.len().to_u32())
+    b.push_str(vendor)
+    b.push_u32_le(entries.len().to_u32())
+    let i: u64 = 0u64
+    while i < entries.len() {
+        b.push_u32_le(entries[i].len().to_u32())
+        b.push_bytes(entries[i].view_of())
+        i += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ft_flac(blocks: Vec<FtBlock>, audio: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(128u64)
+    out.push_str("fLaC")
+    let i: u64 = 0u64
+    while i < blocks.len() {
+        let last: bool = i + 1u64 == blocks.len()
+        let h: u8 = (if last { 0x80u8 } else { 0u8 }) | blocks[i].btype
+        out.push_byte(h)
+        let len: u64 = blocks[i].body.len()
+        out.push_byte(((len >> 16u64) & 0xFFu64).to_u8())
+        out.push_byte(((len >> 8u64) & 0xFFu64).to_u8())
+        out.push_byte((len & 0xFFu64).to_u8())
+        out.push_bytes(blocks[i].body.view_of())
+        i += 1u64
+    }
+    out.push_bytes(audio)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn ft_min_vc_flac(vc: Vec<u8>) -> Vec<u8> {
+    let blocks: Vec<FtBlock> = [
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 4u8, body: vc.clone() },
+    ]
+    let audio: Vec<u8> = [1u8, 2u8, 3u8, 4u8]
+    ft_flac(blocks, audio.view_of())
+}
+
+fn ft_clean_comments() -> Vec<Vec<u8>> {
+    let e: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "OG Buda"),
+        ft_raw("ALBUMARTIST", "OG Buda"),
+        ft_raw("ALBUM", "FREERIO 3"),
+        ft_raw("TITLE", "404Error"),
+        ft_raw("TRACKNUMBER", "7"),
+        ft_raw("DISCNUMBER", "1/1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("OG Buda", "FREERIO 3")),
+    ]
+    e
+}
+
+fn ft_clean_flac() -> Vec<u8> {
+    let blocks: Vec<FtBlock> = [
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 4u8, body: ft_vc_body("test-vendor", ft_clean_comments()) },
+        FtBlock { btype: 1u8, body: ft_padding(64u64) },
+    ]
+    let audio = ft_audio()
+    ft_flac(blocks, audio.view_of())
+}
+
+fn ft_fixable_flac() -> Vec<u8> {
+    let entries: Vec<Vec<u8>> = [
+        ft_raw("artist", "i61/tuborosho"),
+        ft_raw("AlbumArtist", "og buda"),
+        ft_raw("album", "FREERIO 3"),
+        ft_raw("title", "7. 404Error"),
+        ft_raw("discnumber", ""),
+        ft_raw("date", "2026-12-25"),
+        ft_raw("musicbrainz_albumid", "00000000-0000-0000-0000-000000000000"),
+        ft_raw("lyrics", "первая строка\n  вторая  "),
+        ft_raw("genre", "Hip-Hop"),
+        ft_raw("genre", "Cloud Rap"),
+        ft_raw("MY_CUSTOM_KEY", " keep this "),
+    ]
+    let blocks: Vec<FtBlock> = [
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 2u8, body: [76u8, 71u8, 84u8, 49u8, 1u8, 2u8, 3u8] },
+        FtBlock { btype: 4u8, body: ft_vc_body("test-vendor", entries) },
+        FtBlock { btype: 1u8, body: ft_padding(128u64) },
+    ]
+    let audio = ft_audio()
+    ft_flac(blocks, audio.view_of())
+}
+
+fn ft_has(codes: Vec<str>, code: str) -> bool {
+    for i in 0..codes.len() {
+        if codes[i] == code { return true }
+    }
+    false
+}
+
+fn ft_has_change(changes: Vec<Change>, frame: str, before: str, after: str) -> bool {
+    for i in 0..changes.len() {
+        if changes[i].frame == frame && changes[i].before == before && changes[i].after == after {
+            return true
+        }
+    }
+    false
+}
+
+fn ft_codes_equal(got: Vec<str>, want: Vec<str>) -> bool {
+    if got.len() != want.len() { return false }
+    for i in 0..got.len() {
+        if got[i] != want[i] { return false }
+    }
+    true
+}
+
+fn ft_changes_equal(changes: Vec<Change>, frames: Vec<str>, befores: Vec<str>, afters: Vec<str>) -> bool {
+    if changes.len() != frames.len() || changes.len() != befores.len() || changes.len() != afters.len() {
+        return false
+    }
+    for i in 0..changes.len() {
+        if changes[i].frame != frames[i] || changes[i].before != befores[i] || changes[i].after != afters[i] {
+            return false
+        }
+    }
+    true
+}
+
+fn ft_block_layout(a: FlacAnalysis, types: Vec<u8>, lens: Vec<u64>, lasts: Vec<bool>) -> bool {
+    if a.blocks.len() != types.len() || a.blocks.len() != lens.len() || a.blocks.len() != lasts.len() {
+        return false
+    }
+    for i in 0..a.blocks.len() {
+        if a.blocks[i].btype != types[i] { return false }
+        if a.blocks[i].body.len() != lens[i] { return false }
+        if a.blocks[i].last != lasts[i] { return false }
+    }
+    true
+}
+
+fn ft_entries_equal(a: FlacAnalysis, b: FlacAnalysis) -> bool {
+    if a.entries.len() != b.entries.len() { return false }
+    for i in 0..a.entries.len() {
+        if !std.bytes.eq(a.entries[i].raw.view_of(), b.entries[i].raw.view_of()) { return false }
+        if a.entries[i].key != b.entries[i].key { return false }
+        if a.entries[i].val != b.entries[i].val { return false }
+    }
+    true
+}
+
+fn ft_fixture_path(rel: str) -> str {
+    "fixtures/flac_library/${rel}"
+}
+
+test "flac VC hex vectors and utf8 byte lengths" {
+    // vendor "v", one comment ARTIST=A: 4 + 1 + 4 + 4 + 8 = 21 bytes
+    let vc1: Vec<u8> = [
+        0x01u8, 0x00u8, 0x00u8, 0x00u8, 0x76u8, 0x01u8, 0x00u8, 0x00u8, 0x00u8,
+        0x08u8, 0x00u8, 0x00u8, 0x00u8,
+        0x41u8, 0x52u8, 0x54u8, 0x49u8, 0x53u8, 0x54u8, 0x3Du8, 0x41u8,
+    ]
+    assert vc1.len() == 21u64
+    let f1 = ft_min_vc_flac(vc1)
+    let a1 = analyze_flac_bytes(f1.view_of(), "x.flac")
+    assert a1.status != "unreadable" && a1.status != "unsupported"
+    assert a1.entries.len() == 1u64
+    assert a1.entries[0].key == "ARTIST" && a1.entries[0].val == "A"
+    assert std.bytes.eq(a1.entries[0].raw.view_of(), vc1[13u64..21u64])
+    assert a1.vendor_raw.len() == 1u64 && a1.vendor_raw[0] == 0x76u8
+    assert a1.blocks.len() == 2u64 && a1.blocks[1].body.len() == 21u64
+
+    // empty VC block: 8 zero bytes
+    let vc2: Vec<u8> = [0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+    assert vc2.len() == 8u64
+    let f2 = ft_min_vc_flac(vc2)
+    let a2 = analyze_flac_bytes(f2.view_of(), "x.flac")
+    assert a2.status == "fixable"
+    assert a2.entries.len() == 0u64 && a2.vendor_raw.len() == 0u64
+    assert a2.warnings.len() > 0u64 && ft_has(a2.warnings, "missing_artist") && ft_has(a2.warnings, "missing_album_artist")
+
+    // Cyrillic TITLE=Король: raw length is 18 UTF-8 bytes (5 + 1 + 12), not 11 chars
+    let raw_k = ft_raw("TITLE", "Король")
+    assert raw_k.len() == 18u64
+    let entries_k: Vec<Vec<u8>> = [raw_k]
+    let body_k = ft_vc_body("", entries_k)
+    assert body_k.len() == 30u64
+    assert body_k[8u64] == 18u8 && body_k[9u64] == 0u8 && body_k[10u64] == 0u8 && body_k[11u64] == 0u8
+    let f3 = ft_min_vc_flac(body_k)
+    let a3 = analyze_flac_bytes(f3.view_of(), "x.flac")
+    assert a3.entries.len() == 1u64 && a3.entries[0].key == "TITLE" && a3.entries[0].val == "Король"
+    assert a3.entries[0].raw.len() == 18u64
+
+    // Builder writes UTF-8 with byte length (append TITLE=Король from filename)
+    let mut_comments = ft_clean_comments()
+    // drop TITLE (index 3)
+    let nocomments: Vec<Vec<u8>> = Vec.new()
+    for i in 0..mut_comments.len() {
+        if i != 3u64 { nocomments.push(mut_comments[i].clone()) }
+    }
+    let blocks: Vec<FtBlock> = [
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 4u8, body: ft_vc_body("v", nocomments) },
+    ]
+    let audio = ft_audio()
+    let orig = ft_flac(blocks, audio.view_of())
+    let an = analyze_flac_bytes(orig.view_of(), "Король.flac")
+    assert an.status == "fixable" && ft_has_change(an.changes, "TITLE", "", "Король")
+    let br = build_new_flac_file(orig, "Король.flac")
+    assert br.ok && br.changed && br.error == ""
+    let na = analyze_flac_bytes(br.bytes.view_of(), "Король.flac")
+    assert na.status == "ok"
+    assert na.entries[na.entries.len() - 1u64].key == "TITLE"
+    assert na.entries[na.entries.len() - 1u64].val == "Король"
+    let vc_body = na.blocks[1].body.view_of()
+    let blen = vc_body.len()
+    assert blen >= 22u64
+    assert vc_body[blen - 22u64] == 18u8 && vc_body[blen - 21u64] == 0u8 && vc_body[blen - 20u64] == 0u8 && vc_body[blen - 19u64] == 0u8
+    assert std.text.from_utf8_lossy(vc_body[blen - 18u64..blen]) == "TITLE=Король"
+}
+
+test "flac error statuses and strict VC parsing" {
+    let empty: Vec<u8> = []
+    let e0 = analyze_flac_bytes(empty.view_of(), "x.flac")
+    assert e0.status == "unreadable" && e0.error == "empty file"
+
+    let id3 = std.bytes.of_str("ID3\x04\x00\x00\x00\x00\x00\x00")
+    let e1 = analyze_flac_bytes(id3.view_of(), "x.flac")
+    assert e1.status == "unsupported" && e1.error == "ID3v2 prefix before FLAC is not supported"
+    let id3short = std.bytes.of_str("ID3")
+    let e1s = analyze_flac_bytes(id3short.view_of(), "x.flac")
+    assert e1s.status == "unsupported" && e1s.error == "ID3v2 prefix before FLAC is not supported"
+
+    let bad = std.bytes.of_str("nope")
+    let e2 = analyze_flac_bytes(bad.view_of(), "x.flac")
+    assert e2.status == "unreadable" && e2.error == "not a FLAC file (missing fLaC magic)"
+
+    let just_magic = std.bytes.of_str("fLaC")
+    let e3 = analyze_flac_bytes(just_magic.view_of(), "x.flac")
+    assert e3.status == "unreadable" && e3.error == "truncated metadata block header"
+
+    // complete non-last STREAMINFO followed by EOF -> truncated header
+    let tb = std.bytes.Bytes.new()
+    tb.push_str("fLaC")
+    tb.push_byte(0u8)
+    tb.push_byte(0u8)
+    tb.push_byte(0u8)
+    tb.push_byte(34u8)
+    tb.push_bytes(ft_streaminfo().view_of())
+    let e3b = analyze_flac_bytes(std.bytes.Bytes.into_vec(move tb).view_of(), "x.flac")
+    assert e3b.status == "unreadable" && e3b.error == "truncated metadata block header"
+
+    // type 127
+    let t127 = std.bytes.Bytes.new()
+    t127.push_str("fLaC")
+    t127.push_byte(0x7Fu8)
+    t127.push_byte(0u8)
+    t127.push_byte(0u8)
+    t127.push_byte(0u8)
+    let e4 = analyze_flac_bytes(std.bytes.Bytes.into_vec(move t127).view_of(), "x.flac")
+    assert e4.status == "unreadable" && e4.error == "invalid metadata block type 127"
+
+    // block overruns file
+    let over = std.bytes.Bytes.new()
+    over.push_str("fLaC")
+    over.push_byte(0u8)
+    over.push_byte(0u8)
+    over.push_byte(0u8)
+    over.push_byte(34u8)
+    over.push_bytes([0u8, 0u8, 0u8])
+    let e5 = analyze_flac_bytes(std.bytes.Bytes.into_vec(move over).view_of(), "x.flac")
+    assert e5.status == "unreadable" && e5.error == "metadata block overruns file"
+
+    // first block not STREAMINFO
+    let f_nf = ft_flac([FtBlock { btype: 1u8, body: ft_padding(8u64) }], [1u8, 2u8])
+    let e6 = analyze_flac_bytes(f_nf.view_of(), "x.flac")
+    assert e6.status == "unreadable" && e6.error == "STREAMINFO must be the first block"
+
+    // first block type 0 but len 33 (marked last) -> length checked before last
+    let badsi = std.bytes.Bytes.new()
+    badsi.push_str("fLaC")
+    badsi.push_byte(0x80u8)
+    badsi.push_byte(0u8)
+    badsi.push_byte(0u8)
+    badsi.push_byte(33u8)
+    let z33 = std.bytes.Bytes.zeroed(33u64)
+    badsi.push_bytes(z33.view_of())
+    let e7 = analyze_flac_bytes(std.bytes.Bytes.into_vec(move badsi).view_of(), "x.flac")
+    assert e7.status == "unreadable" && e7.error == "STREAMINFO must be 34 bytes"
+
+    // STREAMINFO marked last with correct length
+    let lastsi = std.bytes.Bytes.new()
+    lastsi.push_str("fLaC")
+    lastsi.push_byte(0x80u8)
+    lastsi.push_byte(0u8)
+    lastsi.push_byte(0u8)
+    lastsi.push_byte(34u8)
+    lastsi.push_bytes(ft_streaminfo().view_of())
+    let e8 = analyze_flac_bytes(std.bytes.Bytes.into_vec(move lastsi).view_of(), "x.flac")
+    assert e8.status == "unreadable" && e8.error == "STREAMINFO marked last"
+
+    // missing VC
+    let f_novc = ft_flac([
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 1u8, body: ft_padding(8u64) },
+    ], [1u8, 2u8])
+    let e9 = analyze_flac_bytes(f_novc.view_of(), "x.flac")
+    assert e9.status == "unsupported" && e9.error == "missing VORBIS_COMMENT block"
+
+    // multiple VC
+    let f_multivc = ft_flac([
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 4u8, body: ft_vc_body("a", []) },
+        FtBlock { btype: 4u8, body: ft_vc_body("b", []) },
+    ], [1u8, 2u8])
+    let e10 = analyze_flac_bytes(f_multivc.view_of(), "x.flac")
+    assert e10.status == "unsupported" && e10.error == "multiple VORBIS_COMMENT blocks"
+
+    // VC block too short
+    let short: Vec<u8> = [0u8, 0u8, 0u8, 0u8]
+    let e11 = analyze_flac_bytes(ft_min_vc_flac(short).view_of(), "x.flac")
+    assert e11.status == "unreadable" && e11.error == "VORBIS_COMMENT block too short"
+
+    // vendor length overruns block: vlen=10 with n=12 -> n-8=4
+    let vb = std.bytes.Bytes.new()
+    vb.push_u32_le(10u32)
+    let z8 = std.bytes.Bytes.zeroed(8u64)
+    vb.push_bytes(z8.view_of())
+    assert vb.len() == 12u64
+    let e12 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move vb)).view_of(), "x.flac")
+    assert e12.status == "unreadable" && e12.error == "vendor length overruns VORBIS_COMMENT block"
+
+    // invalid UTF-8 vendor
+    let vbad = std.bytes.Bytes.new()
+    vbad.push_u32_le(1u32)
+    vbad.push_byte(0xFFu8)
+    vbad.push_u32_le(0u32)
+    let e13 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move vbad)).view_of(), "x.flac")
+    assert e13.status == "unreadable" && e13.error == "vendor is not valid UTF-8"
+
+    // comment length missing (count 1, nothing after)
+    let missing_len = std.bytes.Bytes.new()
+    missing_len.push_u32_le(0u32)
+    missing_len.push_u32_le(1u32)
+    let e14 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move missing_len)).view_of(), "x.flac")
+    assert e14.status == "unreadable" && e14.error == "Vorbis comment 0 length missing"
+
+    // comment overruns block
+    let overrun = std.bytes.Bytes.new()
+    overrun.push_u32_le(0u32)
+    overrun.push_u32_le(1u32)
+    overrun.push_u32_le(50u32)
+    let e15 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move overrun)).view_of(), "x.flac")
+    assert e15.status == "unreadable" && e15.error == "Vorbis comment 0 overruns VORBIS_COMMENT block"
+
+    // missing key or '='
+    let no_eq = std.bytes.Bytes.new()
+    no_eq.push_u32_le(0u32)
+    no_eq.push_u32_le(1u32)
+    no_eq.push_u32_le(6u32)
+    no_eq.push_str("ARTIST")
+    let e16 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move no_eq)).view_of(), "x.flac")
+    assert e16.status == "unreadable" && e16.error == "Vorbis comment 0 missing key or '='"
+
+    // '=' at position 0
+    let eq0 = std.bytes.Bytes.new()
+    eq0.push_u32_le(0u32)
+    eq0.push_u32_le(1u32)
+    eq0.push_u32_le(6u32)
+    eq0.push_str("=value")
+    let e16b = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move eq0)).view_of(), "x.flac")
+    assert e16b.status == "unreadable" && e16b.error == "Vorbis comment 0 missing key or '='"
+
+    // invalid key bytes (0x7F outside 0x20..0x7D)
+    let badkey2 = std.bytes.Bytes.new()
+    badkey2.push_u32_le(0u32)
+    badkey2.push_u32_le(1u32)
+    badkey2.push_u32_le(5u32)
+    badkey2.push_bytes([0x41u8, 0x7Fu8, 0x42u8, 0x3Du8, 0x31u8])
+    let e17 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move badkey2)).view_of(), "x.flac")
+    assert e17.status == "unreadable" && e17.error == "Vorbis comment 0 invalid key"
+
+    // invalid UTF-8 value
+    let badval = std.bytes.Bytes.new()
+    badval.push_u32_le(0u32)
+    badval.push_u32_le(1u32)
+    badval.push_u32_le(8u32)
+    badval.push_str("ARTIST=")
+    badval.push_byte(0xFFu8)
+    let e18 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move badval)).view_of(), "x.flac")
+    assert e18.status == "unreadable" && e18.error == "Vorbis comment 0 invalid UTF-8"
+
+    // trailing bytes after comments
+    let trail = std.bytes.Bytes.new()
+    trail.push_u32_le(0u32)
+    trail.push_u32_le(0u32)
+    trail.push_byte(0u8)
+    let e19 = analyze_flac_bytes(ft_min_vc_flac(std.bytes.Bytes.into_vec(move trail)).view_of(), "x.flac")
+    assert e19.status == "unreadable" && e19.error == "trailing bytes in VORBIS_COMMENT block"
+
+    // duplicate target key, case-insensitive, reports original spelling of second
+    let dup_entries: Vec<Vec<u8>> = [ft_raw("ARTIST", "A"), ft_raw("Artist", "B")]
+    let f_dup = ft_min_vc_flac(ft_vc_body("", dup_entries))
+    let e20 = analyze_flac_bytes(f_dup.view_of(), "x.flac")
+    assert e20.status == "unsupported" && e20.error == "duplicate VORBIS_COMMENT key: Artist"
+
+    // duplicate albumartist
+    let dup_aa: Vec<Vec<u8>> = [ft_raw("ALBUMARTIST", "A"), ft_raw("albumartist", "B")]
+    let e20b = analyze_flac_bytes(ft_min_vc_flac(ft_vc_body("", dup_aa)).view_of(), "x.flac")
+    assert e20b.status == "unsupported" && e20b.error == "duplicate VORBIS_COMMENT key: albumartist"
+
+    // non-target duplicates and empty values are allowed
+    let non_target: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "OG Buda"),
+        ft_raw("ALBUMARTIST", "OG Buda"),
+        ft_raw("ALBUM", "FREERIO 3"),
+        ft_raw("TITLE", "404Error"),
+        ft_raw("TRACKNUMBER", "7"),
+        ft_raw("DISCNUMBER", "1/1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("OG Buda", "FREERIO 3")),
+        ft_raw("GENRE", "A"),
+        ft_raw("GENRE", "B"),
+        ft_raw("LYRICS", ""),
+    ]
+    let an_nt = analyze_flac_bytes(ft_min_vc_flac(ft_vc_body("v", non_target)).view_of(), "x.flac")
+    assert an_nt.status == "ok" && an_nt.entries.len() == 11u64
+    assert an_nt.entries[8u64].key_lower == "genre" && an_nt.entries[9u64].val == "B"
+    assert an_nt.entries[10u64].key == "LYRICS" && an_nt.entries[10u64].val == ""
+}
+
+test "flac fixtures match manifest expectations" {
+    provide { std.sys.SystemFs } {
+        // 01_clean
+        let b01 = std.sys.Fs.read(ft_fixture_path("Artist — Album/01_clean.flac"))?
+        let a01 = analyze_flac_bytes(b01.view_of(), "01_clean.flac")
+        assert a01.status == "ok" && a01.error == ""
+        assert a01.issues.len() == 0u64 && a01.warnings.len() == 0u64 && a01.changes.len() == 0u64
+        assert a01.audio_offset == 548u64
+        let types01: Vec<u8> = [0u8, 3u8, 4u8, 6u8, 1u8]
+        let lens01: Vec<u64> = [34u64, 18u64, 270u64, 74u64, 128u64]
+        let lasts01: Vec<bool> = [false, false, false, false, true]
+        assert ft_block_layout(a01, types01, lens01, lasts01)
+        assert a01.artist == "OG Buda" && a01.album_artist == "OG Buda" && a01.album == "FREERIO 3"
+        assert a01.title == "404Error" && a01.track == "7" && a01.disc == "1/1" && a01.year == "2024"
+        assert a01.mb_album_id == mb_album_id("OG Buda", "FREERIO 3")
+        assert std.enc.hex_str(std.crypto.sha256(b01.view_of()[a01.audio_offset..])) == "70ddd554e80fb3523d6f9bd47215bbbc67930c4040edde75d4400ab486310ca4"
+        let br01 = build_new_flac_file(b01, "01_clean.flac")
+        assert br01.ok && !br01.changed && br01.bytes.len() == 0u64
+
+        // 02_fix
+        let b02 = std.sys.Fs.read(ft_fixture_path("Artist — Album/02_fix.flac"))?
+        let a02 = analyze_flac_bytes(b02.view_of(), "02_fix.flac")
+        assert a02.status == "fixable" && a02.error == ""
+        let i02: Vec<str> = ["artist_needs_norm", "date_non_year", "title_leading_number", "disc_empty", "mb_id_mismatch"]
+        assert ft_codes_equal(a02.issues, i02)
+        assert a02.warnings.len() == 0u64
+        let f02: Vec<str> = ["artist", "date", "title", "TRACKNUMBER", "discnumber", "musicbrainz_albumid"]
+        let bf02: Vec<str> = ["i61/tuborosho", "2026-12-25", "7. 404Error", "", "", "00000000-0000-0000-0000-000000000000"]
+        let af02: Vec<str> = ["i61 / tuborosho", "2026", "404Error", "7", "1/1", mb_album_id("og buda", "FREERIO 3")]
+        assert ft_changes_equal(a02.changes, f02, bf02, af02)
+        assert a02.audio_offset == 1126u64
+        let types02: Vec<u8> = [0u8, 3u8, 2u8, 4u8, 6u8, 1u8]
+        let lens02: Vec<u64> = [34u64, 18u64, 7u64, 465u64, 62u64, 512u64]
+        let lasts02: Vec<bool> = [false, false, false, false, false, true]
+        assert ft_block_layout(a02, types02, lens02, lasts02)
+        assert std.enc.hex_str(std.crypto.sha256(b02.view_of()[a02.audio_offset..])) == "22472d24057e8a395824e78155ef37e33e024d62195170ea68fbec154258e86c"
+        let br02 = build_new_flac_file(b02, "02_fix.flac")
+        assert br02.ok && br02.changed && br02.error == ""
+        let n02 = analyze_flac_bytes(br02.bytes.view_of(), "02_fix.flac")
+        assert n02.status == "ok" && n02.changes.len() == 0u64
+        assert n02.audio_offset == 1126u64
+        // PADDING 512 -> 499, VC 465 -> 478
+        assert n02.blocks[3].body.len() == 478u64
+        assert n02.blocks[5].body.len() == 499u64
+        assert n02.blocks[5].last
+        let z02: u64 = 0u64
+        while z02 < n02.blocks[5].body.len() {
+            assert n02.blocks[5].body[z02] == 0u8
+            z02 += 1u64
+        }
+        // all blocks except VC/PADDING byte-identical; layout/last unchanged
+        for i in 0..a02.blocks.len() {
+            assert a02.blocks[i].btype == n02.blocks[i].btype
+            assert a02.blocks[i].last == n02.blocks[i].last
+            if a02.blocks[i].btype != 4u8 && a02.blocks[i].btype != 1u8 {
+                assert std.bytes.eq(a02.blocks[i].body.view_of(), n02.blocks[i].body.view_of())
+            }
+        }
+        assert std.bytes.eq(a02.vendor_raw.view_of(), n02.vendor_raw.view_of())
+        assert n02.entries.len() == 14u64
+        // lowercase target keys keep spelling; values updated
+        assert n02.entries[0u64].key == "albumartist" && n02.entries[0u64].val == "og buda"
+        assert n02.entries[1u64].key == "album" && n02.entries[1u64].val == "FREERIO 3"
+        assert n02.entries[2u64].key == "artist" && n02.entries[2u64].val == "i61 / tuborosho"
+        assert n02.entries[3u64].key == "title" && n02.entries[3u64].val == "404Error"
+        assert n02.entries[4u64].key == "discnumber" && n02.entries[4u64].val == "1/1"
+        assert n02.entries[5u64].key == "date" && n02.entries[5u64].val == "2026"
+        assert n02.entries[6u64].key == "musicbrainz_albumid" && n02.entries[6u64].val == mb_album_id("og buda", "FREERIO 3")
+        // non-target comments byte-for-byte, including duplicate genre, multiline lyrics, spaces
+        for i in 7u64..13u64 {
+            assert std.bytes.eq(a02.entries[i].raw.view_of(), n02.entries[i].raw.view_of())
+        }
+        assert n02.entries[7u64].val == "первая строка\n  вторая строка с пробелами  "
+        assert n02.entries[8u64].key == "genre" && n02.entries[9u64].key == "genre"
+        assert n02.entries[12u64].key == "MY_CUSTOM_KEY" && n02.entries[12u64].val == " keep this value "
+        assert n02.entries[13u64].key == "TRACKNUMBER" && n02.entries[13u64].val == "7"
+        // audio tail unchanged; verify and idempotent rebuild
+        assert std.bytes.eq(br02.bytes.view_of()[n02.audio_offset..], b02.view_of()[a02.audio_offset..])
+        assert verify_new_flac(b02.view_of(), br02.bytes.view_of(), "02_fix.flac") == ""
+        let br02b = build_new_flac_file(br02.bytes, "02_fix.flac")
+        assert br02b.ok && !br02b.changed
+
+        // 03_lowercase
+        let b03 = std.sys.Fs.read(ft_fixture_path("Artist — Album/03_lowercase.flac"))?
+        let a03 = analyze_flac_bytes(b03.view_of(), "03_lowercase.flac")
+        assert a03.status == "fixable" && a03.error == ""
+        let i03: Vec<str> = ["date_non_year", "mb_id_mismatch"]
+        assert ft_codes_equal(a03.issues, i03)
+        assert a03.warnings.len() == 0u64
+        let f03: Vec<str> = ["date", "musicbrainz_albumid"]
+        let bf03: Vec<str> = ["2019-03-04", "11111111-1111-1111-1111-111111111111"]
+        let af03: Vec<str> = ["2019", mb_album_id("OG Buda", "FREERIO 3")]
+        assert ft_changes_equal(a03.changes, f03, bf03, af03)
+        assert a03.audio_offset == 482u64
+        let br03 = build_new_flac_file(b03, "03_lowercase.flac")
+        assert br03.ok && br03.changed
+        let n03 = analyze_flac_bytes(br03.bytes.view_of(), "03_lowercase.flac")
+        assert n03.status == "ok" && n03.entries.len() == a03.entries.len()
+        assert n03.blocks[1].body.len() == 225u64
+        assert n03.blocks[3].body.len() == 134u64
+        assert n03.audio_offset == 482u64
+        let k03: Vec<str> = ["artist", "AlbumArtist", "album", "title", "tracknumber", "discnumber", "date", "musicbrainz_albumid"]
+        for i in 0..k03.len() {
+            assert n03.entries[i].key == k03[i]
+        }
+        assert n03.entries[6u64].val == "2019" && n03.entries[7u64].val == mb_album_id("OG Buda", "FREERIO 3")
+        for i in 0..6u64 {
+            assert std.bytes.eq(a03.entries[i].raw.view_of(), n03.entries[i].raw.view_of())
+        }
+        assert std.bytes.eq(br03.bytes.view_of()[n03.audio_offset..], b03.view_of()[a03.audio_offset..])
+        assert verify_new_flac(b03.view_of(), br03.bytes.view_of(), "03_lowercase.flac") == ""
+
+        // 06_no_padding
+        let b06 = std.sys.Fs.read(ft_fixture_path("Artist — Album/06_no_padding.flac"))?
+        let a06 = analyze_flac_bytes(b06.view_of(), "06_no_padding.flac")
+        assert a06.status == "fixable" && a06.error == ""
+        let i06: Vec<str> = ["artist_needs_norm", "disc_empty"]
+        assert ft_codes_equal(a06.issues, i06)
+        assert a06.warnings.len() == 0u64
+        let f06: Vec<str> = ["ARTIST", "DISCNUMBER"]
+        let bf06: Vec<str> = ["A;B", "0"]
+        let af06: Vec<str> = ["A / B", "1/1"]
+        assert ft_changes_equal(a06.changes, f06, bf06, af06)
+        assert a06.audio_offset == 254u64
+        let t06: Vec<u8> = [0u8, 4u8]
+        let l06: Vec<u64> = [34u64, 208u64]
+        let la06: Vec<bool> = [false, true]
+        assert ft_block_layout(a06, t06, l06, la06)
+        let br06 = build_new_flac_file(b06, "06_no_padding.flac")
+        assert br06.ok && br06.changed
+        let n06 = analyze_flac_bytes(br06.bytes.view_of(), "06_no_padding.flac")
+        assert n06.status == "ok"
+        assert n06.blocks.len() == 2u64
+        assert n06.blocks[0].btype == 0u8 && !n06.blocks[0].last
+        assert n06.blocks[1].btype == 4u8 && n06.blocks[1].last
+        assert n06.blocks[1].body.len() == 212u64
+        assert n06.audio_offset == 258u64
+        assert std.bytes.eq(n06.blocks[0].body.view_of(), a06.blocks[0].body.view_of())
+        assert std.bytes.eq(br06.bytes.view_of()[n06.audio_offset..], b06.view_of()[a06.audio_offset..])
+        assert verify_new_flac(b06.view_of(), br06.bytes.view_of(), "06_no_padding.flac") == ""
+
+        // Singles/8. Artist - Title.flac
+        let b08 = std.sys.Fs.read(ft_fixture_path("Singles/8. Artist - Title.flac"))?
+        let a08 = analyze_flac_bytes(b08.view_of(), "8. Artist - Title.flac")
+        assert a08.status == "fixable" && a08.error == ""
+        let i08: Vec<str> = ["album_empty", "title_empty", "disc_empty", "mb_id_missing"]
+        assert ft_codes_equal(a08.issues, i08)
+        let w08: Vec<str> = ["missing_year"]
+        assert ft_codes_equal(a08.warnings, w08)
+        let f08: Vec<str> = ["ALBUM", "TITLE", "DISCNUMBER", "MUSICBRAINZ_ALBUMID"]
+        let bf08: Vec<str> = ["", "", "", ""]
+        let af08: Vec<str> = ["Singles", "Title", "1/1", mb_album_id("AC/DC", "Singles")]
+        assert ft_changes_equal(a08.changes, f08, bf08, af08)
+        assert a08.audio_offset == 330u64
+        let br08 = build_new_flac_file(b08, "8. Artist - Title.flac")
+        assert br08.ok && br08.changed
+        let n08 = analyze_flac_bytes(br08.bytes.view_of(), "8. Artist - Title.flac")
+        assert n08.status == "ok" && n08.audio_offset == 330u64
+        assert n08.blocks[3].btype == 1u8 && n08.blocks[3].last && n08.blocks[3].body.len() == 28u64
+        assert n08.entries[0u64].key == "ARTIST" && n08.entries[0u64].val == "AC/DC"
+        assert std.bytes.eq(n08.entries[0u64].raw.view_of(), a08.entries[0u64].raw.view_of())
+        let mut_has_date = false
+        let mut_has_aa = false
+        for i in 0..n08.entries.len() {
+            if n08.entries[i].key_lower == "date" { mut_has_date = true }
+            if n08.entries[i].key_lower == "albumartist" { mut_has_aa = true }
+            if n08.entries[i].key_lower == "genre" {
+                assert n08.entries[i].val == "Rock"
+            }
+        }
+        assert !mut_has_date && !mut_has_aa
+        assert std.bytes.eq(br08.bytes.view_of()[n08.audio_offset..], b08.view_of()[a08.audio_offset..])
+        assert verify_new_flac(b08.view_of(), br08.bytes.view_of(), "8. Artist - Title.flac") == ""
+
+        // Singles/07_empty_artist.flac
+        let b07 = std.sys.Fs.read(ft_fixture_path("Singles/07_empty_artist.flac"))?
+        let a07 = analyze_flac_bytes(b07.view_of(), "07_empty_artist.flac")
+        assert a07.status == "ok" && a07.error == ""
+        assert a07.issues.len() == 0u64 && a07.changes.len() == 0u64
+        let w07: Vec<str> = ["missing_artist", "missing_album_artist"]
+        assert ft_codes_equal(a07.warnings, w07)
+        assert a07.audio_offset == 223u64
+        assert a07.entries.len() == 6u64
+        for i in 0..a07.entries.len() {
+            assert a07.entries[i].key_lower != "musicbrainz_albumid"
+        }
+        let br07 = build_new_flac_file(b07, "07_empty_artist.flac")
+        assert br07.ok && !br07.changed && br07.bytes.len() == 0u64
+
+        // broken fixtures
+        let bm = std.sys.Fs.read(ft_fixture_path("Singles/05_broken_magic.flac"))?
+        let am = analyze_flac_bytes(bm.view_of(), "05_broken_magic.flac")
+        assert am.status == "unreadable" && am.error == "not a FLAC file (missing fLaC magic)"
+        assert !build_new_flac_file(bm, "05_broken_magic.flac").ok
+
+        let bt = std.sys.Fs.read(ft_fixture_path("Singles/05_broken_truncated.flac"))?
+        let at = analyze_flac_bytes(bt.view_of(), "05_broken_truncated.flac")
+        assert at.status == "unreadable" && at.error == "metadata block overruns file"
+        assert !build_new_flac_file(bt, "05_broken_truncated.flac").ok
+
+        let bn = std.sys.Fs.read(ft_fixture_path("Singles/05_broken_no_vc.flac"))?
+        let anv = analyze_flac_bytes(bn.view_of(), "05_broken_no_vc.flac")
+        assert anv.status == "unsupported" && anv.error == "missing VORBIS_COMMENT block"
+        assert !build_new_flac_file(bn, "05_broken_no_vc.flac").ok
+
+        let bv = std.sys.Fs.read(ft_fixture_path("Singles/05_broken_vc_len.flac"))?
+        let av = analyze_flac_bytes(bv.view_of(), "05_broken_vc_len.flac")
+        assert av.status == "unreadable" && av.error == "Vorbis comment 0 overruns VORBIS_COMMENT block"
+        assert !build_new_flac_file(bv, "05_broken_vc_len.flac").ok
+
+        let bd = std.sys.Fs.read(ft_fixture_path("Singles/05_broken_dup_artist.flac"))?
+        let ad = analyze_flac_bytes(bd.view_of(), "05_broken_dup_artist.flac")
+        assert ad.status == "unsupported" && ad.error == "duplicate VORBIS_COMMENT key: ARTIST"
+        assert !build_new_flac_file(bd, "05_broken_dup_artist.flac").ok
+    }
+}
+
+test "flac inspect_flac streaming matches analyze on all fixtures" {
+    provide { std.sys.SystemFs } {
+        let paths: Vec<str> = [
+            "Artist — Album/01_clean.flac",
+            "Artist — Album/02_fix.flac",
+            "Artist — Album/03_lowercase.flac",
+            "Artist — Album/06_no_padding.flac",
+            "Singles/8. Artist - Title.flac",
+            "Singles/07_empty_artist.flac",
+            "Singles/05_broken_magic.flac",
+            "Singles/05_broken_truncated.flac",
+            "Singles/05_broken_no_vc.flac",
+            "Singles/05_broken_vc_len.flac",
+            "Singles/05_broken_dup_artist.flac",
+        ]
+        for i in 0..paths.len() {
+            let rel = paths[i].clone()
+            let full = ft_fixture_path(rel)
+            let b = std.sys.Fs.read(full)?
+            let name = base_name(rel)
+            let ab = analyze_flac_bytes(b.view_of(), name)
+            let ai = inspect_flac(full, name)?
+            assert ai.status == ab.status && ai.error == ab.error
+            assert ai.audio_offset == ab.audio_offset
+            assert ft_codes_equal(ai.issues, ab.issues)
+            assert ft_codes_equal(ai.warnings, ab.warnings)
+            assert ai.changes.len() == ab.changes.len()
+            assert ai.entries.len() == ab.entries.len()
+            assert ai.blocks.len() == ab.blocks.len()
+            for k in 0..ai.blocks.len() {
+                assert ai.blocks[k].btype == ab.blocks[k].btype
+                assert ai.blocks[k].last == ab.blocks[k].last
+                assert ai.blocks[k].len == ab.blocks[k].len
+            }
+            if ai.status == "ok" || ai.status == "fixable" {
+                assert ai.artist == ab.artist && ai.album_artist == ab.album_artist
+                assert ai.album == ab.album && ai.title == ab.title && ai.track == ab.track
+                assert ai.disc == ab.disc && ai.year == ab.year && ai.mb_album_id == ab.mb_album_id
+                assert ai.vendor_raw.len() == ab.vendor_raw.len()
+                assert ft_entries_equal(ai, ab)
+            }
+        }
+    }
+}
+
+test "flac warnings keys albumartist aliases and mb skip rules" {
+    // Warnings in spec order: date_non_year, spam_url, tpe2_collab, track_total_present,
+    // missing_artist, missing_title.
+    let albums = "Alb [vk.com/x]"
+    let entries: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", ""),
+        ft_raw("ALBUMARTIST", "A / B & C"),
+        ft_raw("ALBUM", albums),
+        ft_raw("TITLE", ""),
+        ft_raw("TRACKNUMBER", "1/2"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "not a year"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A / B & C", albums)),
+    ]
+    let f = ft_min_vc_flac(ft_vc_body("", entries))
+    let an = analyze_flac_bytes(f.view_of(), "8. .flac")
+    assert an.status == "ok" && an.issues.len() == 0u64 && an.changes.len() == 0u64
+    let w: Vec<str> = ["date_non_year", "spam_url", "tpe2_collab", "track_total_present", "missing_artist", "missing_title"]
+    assert ft_codes_equal(an.warnings, w)
+    assert an.album_artist == "A / B & C" && an.artist == "" && an.title == ""
+    assert !build_new_flac_file(f, "8. .flac").changed
+
+    // missing_year warning for absent DATE; missing_title not triggered when recovered.
+    let entries2: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "AC/DC"),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("TITLE", ""),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("AC/DC", "Singles")),
+    ]
+    let f2 = ft_min_vc_flac(ft_vc_body("", entries2))
+    let a2 = analyze_flac_bytes(f2.view_of(), "8. Artist - Title.flac")
+    assert a2.status == "fixable"
+    let w2: Vec<str> = ["missing_year"]
+    assert ft_codes_equal(a2.warnings, w2)
+    assert ft_has_change(a2.changes, "TITLE", "", "Title")
+    assert !ft_has(a2.issues, "spam_meta")
+
+    // ALBUM ARTIST / ALBUM_ARTIST aliases are ignored for formula and never touched.
+    let entries3: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUM ARTIST", "X"),
+        ft_raw("ALBUM_ARTIST", "Y"),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("TITLE", "T"),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A", "Singles")),
+    ]
+    let f3 = ft_min_vc_flac(ft_vc_body("v", entries3))
+    let a3 = analyze_flac_bytes(f3.view_of(), "x.flac")
+    assert a3.status == "ok" && a3.changes.len() == 0u64 && a3.warnings.len() == 0u64
+    assert a3.album_artist == ""
+    assert a3.entries[1u64].key == "ALBUM ARTIST" && a3.entries[1u64].val == "X"
+    assert a3.entries[2u64].key == "ALBUM_ARTIST" && a3.entries[2u64].val == "Y"
+
+    // Both albumartist and artist empty: mb rule skipped completely even if stored id is wrong.
+    let entries4: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", ""),
+        ft_raw("ALBUMARTIST", ""),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("TITLE", "T"),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", "bad-id-kept"),
+    ]
+    let f4 = ft_min_vc_flac(ft_vc_body("", entries4))
+    let a4 = analyze_flac_bytes(f4.view_of(), "x.flac")
+    assert a4.status == "ok" && a4.changes.len() == 0u64 && a4.issues.len() == 0u64
+    let w4: Vec<str> = ["missing_artist", "missing_album_artist"]
+    assert ft_codes_equal(a4.warnings, w4)
+    assert a4.mb_album_id == "bad-id-kept" && a4.entries[7u64].val == "bad-id-kept"
+    let br4 = build_new_flac_file(f4, "x.flac")
+    assert br4.ok && !br4.changed
+
+    // Missing ALBUMARTIST falls back to normalized ARTIST; MB added uppercase at end.
+    let entries5: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "i61/tuborosho"),
+        ft_raw("ALBUM", "FREERIO 3"),
+        ft_raw("TITLE", "T"),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+    ]
+    let f5 = ft_min_vc_flac(ft_vc_body("v", entries5))
+    let a5 = analyze_flac_bytes(f5.view_of(), "x.flac")
+    let want_mb = mb_album_id("i61 / tuborosho", "FREERIO 3")
+    assert a5.status == "fixable"
+    assert ft_has_change(a5.changes, "ARTIST", "i61/tuborosho", "i61 / tuborosho")
+    assert ft_has_change(a5.changes, "MUSICBRAINZ_ALBUMID", "", want_mb)
+    let br5 = build_new_flac_file(f5, "x.flac")
+    assert br5.ok && br5.changed
+    let n5 = analyze_flac_bytes(br5.bytes.view_of(), "x.flac")
+    assert n5.status == "ok" && n5.entries.len() == 7u64
+    assert n5.entries[6u64].key == "MUSICBRAINZ_ALBUMID" && n5.entries[6u64].val == want_mb
+    assert n5.entries[0u64].key == "ARTIST" && n5.entries[0u64].val == "i61 / tuborosho"
+    assert verify_new_flac(f5.view_of(), br5.bytes.view_of(), "x.flac") == ""
+
+    // Album spam_meta cleans an existing lowercase key value; frame keeps lowercase spelling.
+    let entries6: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("album", "  My Album - SpotubeDL.com  "),
+        ft_raw("title", "T"),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A", "My Album")),
+    ]
+    let f6 = ft_min_vc_flac(ft_vc_body("", entries6))
+    let a6 = analyze_flac_bytes(f6.view_of(), "x.flac")
+    assert a6.status == "fixable"
+    let i6: Vec<str> = ["spam_meta"]
+    assert ft_codes_equal(a6.issues, i6)
+    assert ft_has_change(a6.changes, "album", "  My Album - SpotubeDL.com  ", "My Album")
+    let br6 = build_new_flac_file(f6, "x.flac")
+    assert br6.ok && br6.changed
+    let n6 = analyze_flac_bytes(br6.bytes.view_of(), "x.flac")
+    assert n6.status == "ok" && n6.entries[2u64].key == "album" && n6.entries[2u64].val == "My Album"
+
+    // Existing empty TRACKNUMBER key keeps spelling; leading title number fills it.
+    let entries7: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("title", "7. Foo"),
+        ft_raw("tracknumber", ""),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A", "Singles")),
+    ]
+    let f7 = ft_min_vc_flac(ft_vc_body("", entries7))
+    let a7 = analyze_flac_bytes(f7.view_of(), "x.flac")
+    assert a7.status == "fixable"
+    assert ft_has_change(a7.changes, "title", "7. Foo", "Foo")
+    assert ft_has_change(a7.changes, "tracknumber", "", "7")
+    assert !ft_has_change(a7.changes, "TRACKNUMBER", "", "7")
+    let br7 = build_new_flac_file(f7, "x.flac")
+    assert br7.ok && br7.changed
+    let n7 = analyze_flac_bytes(br7.bytes.view_of(), "x.flac")
+    assert n7.status == "ok" && n7.entries[4u64].key == "tracknumber" && n7.entries[4u64].val == "7"
+
+    // Existing non-empty TRACKNUMBER (n/total) is never overwritten by title leading number.
+    let entries8: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("TITLE", "7. Foo"),
+        ft_raw("TRACKNUMBER", "3/12"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A", "Singles")),
+    ]
+    let f8 = ft_min_vc_flac(ft_vc_body("", entries8))
+    let a8 = analyze_flac_bytes(f8.view_of(), "x.flac")
+    assert a8.status == "fixable"
+    assert ft_has_change(a8.changes, "TITLE", "7. Foo", "Foo")
+    assert !ft_has_change(a8.changes, "TRACKNUMBER", "3/12", "7")
+    let w8: Vec<str> = ["track_total_present"]
+    assert ft_codes_equal(a8.warnings, w8)
+    assert build_new_flac_file(f8, "x.flac").ok
+
+    // Recovered title from filename is also stripped of a leading number.
+    let entries9: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("TITLE", ""),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A", "Singles")),
+    ]
+    let f9 = ft_min_vc_flac(ft_vc_body("", entries9))
+    let a9 = analyze_flac_bytes(f9.view_of(), "X - 7. Foo.flac")
+    assert a9.status == "fixable"
+    let i9: Vec<str> = ["title_empty", "title_leading_number"]
+    assert ft_codes_equal(a9.issues, i9)
+    assert ft_has_change(a9.changes, "TITLE", "", "Foo")
+    assert ft_has_change(a9.changes, "TRACKNUMBER", "", "7")
+    let br9 = build_new_flac_file(f9, "X - 7. Foo.flac")
+    assert br9.ok && br9.changed
+    let n9 = analyze_flac_bytes(br9.bytes.view_of(), "X - 7. Foo.flac")
+    assert n9.status == "ok" && n9.title == "Foo" && n9.track == "7"
+}
+
+test "flac missing keys appended in canonical uppercase order" {
+    let entries: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("DATE", "2024"),
+    ]
+    let f = ft_min_vc_flac(ft_vc_body("v", entries))
+    let a = analyze_flac_bytes(f.view_of(), "X - 7. Foo.flac")
+    assert a.status == "fixable"
+    let want_issues: Vec<str> = ["album_empty", "title_empty", "title_leading_number", "disc_empty", "mb_id_missing"]
+    assert ft_codes_equal(a.issues, want_issues)
+    let br = build_new_flac_file(f, "X - 7. Foo.flac")
+    assert br.ok && br.changed
+    let n = analyze_flac_bytes(br.bytes.view_of(), "X - 7. Foo.flac")
+    assert n.status == "ok" && n.entries.len() == 8u64
+    assert n.entries[3u64].key == "ALBUM" && n.entries[3u64].val == "Singles"
+    assert n.entries[4u64].key == "TITLE" && n.entries[4u64].val == "Foo"
+    assert n.entries[5u64].key == "TRACKNUMBER" && n.entries[5u64].val == "7"
+    assert n.entries[6u64].key == "DISCNUMBER" && n.entries[6u64].val == "1/1"
+    assert n.entries[7u64].key == "MUSICBRAINZ_ALBUMID" && n.entries[7u64].val == mb_album_id("A", "Singles")
+    assert verify_new_flac(f.view_of(), br.bytes.view_of(), "X - 7. Foo.flac") == ""
+}
+
+test "flac builder preserves blocks and verify catches corruption" {
+    // Synthetic file with every non-VC block type plus padding, exercising the writer.
+    let entries: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("ALBUM", "Alb"),
+        ft_raw("TITLE", "T"),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2020-01-02"),
+        ft_raw("MUSICBRAINZ_ALBUMID", "wrong"),
+        ft_raw("GENRE", "g1"),
+        ft_raw("GENRE", "g2"),
+    ]
+    let app_body: Vec<u8> = [76u8, 71u8, 84u8, 49u8, 9u8, 8u8, 7u8]
+    let seek_body: Vec<u8> = [0u8, 1u8, 2u8, 3u8, 4u8, 5u8]
+    let pic_body: Vec<u8> = [0x89u8, 0x50u8, 0x4Eu8, 0x47u8, 1u8, 2u8, 3u8]
+    let cue_body: Vec<u8> = [0u8, 0u8, 0u8, 1u8]
+    let res_body: Vec<u8> = [0xAAu8, 0xBBu8, 0xCCu8]
+    let blocks: Vec<FtBlock> = [
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 3u8, body: seek_body.clone() },
+        FtBlock { btype: 2u8, body: app_body.clone() },
+        FtBlock { btype: 5u8, body: cue_body.clone() },
+        FtBlock { btype: 4u8, body: ft_vc_body("vendor-raw", entries) },
+        FtBlock { btype: 6u8, body: pic_body.clone() },
+        FtBlock { btype: 9u8, body: res_body.clone() },
+        FtBlock { btype: 1u8, body: ft_padding(200u64) },
+    ]
+    let audio = ft_audio()
+    let orig = ft_flac(blocks, audio.view_of())
+    let a = analyze_flac_bytes(orig.view_of(), "x.flac")
+    assert a.status == "fixable"
+    let want_mb = mb_album_id("A", "Alb")
+    assert ft_has_change(a.changes, "DATE", "2020-01-02", "2020")
+    assert ft_has_change(a.changes, "MUSICBRAINZ_ALBUMID", "wrong", want_mb)
+    let br = build_new_flac_file(orig, "x.flac")
+    assert br.ok && br.changed
+    let n = analyze_flac_bytes(br.bytes.view_of(), "x.flac")
+    assert n.status == "ok"
+    assert n.blocks.len() == 8u64
+    assert std.bytes.eq(n.blocks[1].body.view_of(), seek_body.view_of())
+    assert std.bytes.eq(n.blocks[2].body.view_of(), app_body.view_of())
+    assert std.bytes.eq(n.blocks[3].body.view_of(), cue_body.view_of())
+    assert std.bytes.eq(n.blocks[5].body.view_of(), pic_body.view_of())
+    assert std.bytes.eq(n.blocks[6].body.view_of(), res_body.view_of())
+    assert n.blocks[6].btype == 9u8 && !n.blocks[6].last
+    assert n.blocks[7].btype == 1u8 && n.blocks[7].last
+    // delta = date "2020-01-02"(10) -> "2020"(4) = -6; mb "wrong"(5) -> 36 = +31; total +25
+    assert n.blocks[4].body.len() == a.blocks[4].body.len() + 25u64
+    assert n.blocks[7].body.len() == 175u64
+    assert n.audio_offset == a.audio_offset
+    assert std.bytes.eq(br.bytes.view_of()[n.audio_offset..], orig.view_of()[a.audio_offset..])
+    assert verify_new_flac(orig.view_of(), br.bytes.view_of(), "x.flac") == ""
+
+    // Corruption detection in verify.
+    let mut_bad: Vec<u8> = br.bytes.clone()
+    mut_bad[mut_bad.len() - 1u64] = mut_bad[mut_bad.len() - 1u64] ^ 0xFFu8
+    assert verify_new_flac(orig.view_of(), mut_bad.view_of(), "x.flac") != ""
+    let mut_bad2: Vec<u8> = br.bytes.clone()
+    mut_bad2[10u64] = mut_bad2[10u64] ^ 0x01u8
+    assert verify_new_flac(orig.view_of(), mut_bad2.view_of(), "x.flac") != ""
+    // Fixable originals are not accepted as verified new files.
+    assert verify_new_flac(orig.view_of(), orig.view_of(), "x.flac") != ""
+    let broken = std.bytes.of_str("not flac")
+    assert verify_new_flac(broken.view_of(), broken.view_of(), "x.flac") == "original is not readable"
+
+    // No PADDING: audio offset shifts by delta, no padding added.
+    let entries2: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A;B"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("TITLE", "T"),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A", "Singles")),
+    ]
+    let f2 = ft_flac([
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 4u8, body: ft_vc_body("v", entries2) },
+    ], audio.view_of())
+    let a2 = analyze_flac_bytes(f2.view_of(), "x.flac")
+    let br2 = build_new_flac_file(f2, "x.flac")
+    assert br2.ok && br2.changed
+    let n2 = analyze_flac_bytes(br2.bytes.view_of(), "x.flac")
+    assert n2.status == "ok" && n2.blocks.len() == 2u64 && n2.blocks[1].last
+    assert n2.audio_offset == a2.audio_offset + 2u64
+    assert std.bytes.eq(br2.bytes.view_of()[n2.audio_offset..], f2.view_of()[a2.audio_offset..])
+
+    // Padding smaller than delta: padding becomes 0-length block, audio shifts by delta - pad_len.
+    let entries3: Vec<Vec<u8>> = [
+        ft_raw("ARTIST", "A"),
+        ft_raw("ALBUMARTIST", "A"),
+        ft_raw("ALBUM", "Singles"),
+        ft_raw("TITLE", ""),
+        ft_raw("TRACKNUMBER", "1"),
+        ft_raw("DISCNUMBER", "1"),
+        ft_raw("DATE", "2024"),
+        ft_raw("MUSICBRAINZ_ALBUMID", mb_album_id("A", "Singles")),
+    ]
+    let f3 = ft_flac([
+        FtBlock { btype: 0u8, body: ft_streaminfo() },
+        FtBlock { btype: 4u8, body: ft_vc_body("v", entries3) },
+        FtBlock { btype: 1u8, body: ft_padding(4u64) },
+    ], audio.view_of())
+    let a3 = analyze_flac_bytes(f3.view_of(), "Long Title.flac")
+    let br3 = build_new_flac_file(f3, "Long Title.flac")
+    assert br3.ok && br3.changed
+    let n3 = analyze_flac_bytes(br3.bytes.view_of(), "Long Title.flac")
+    assert n3.status == "ok"
+    assert n3.blocks[2].btype == 1u8 && n3.blocks[2].last && n3.blocks[2].body.len() == 0u64
+    // TITLE="" -> "Long Title" (+10 bytes: raw 6 -> 16)
+    assert n3.audio_offset == a3.audio_offset + 6u64
+    assert std.bytes.eq(br3.bytes.view_of()[n3.audio_offset..], f3.view_of()[a3.audio_offset..])
+}
+
+test "flac build rejects oversized VORBIS_COMMENT" {
+    // VC body exactly 0xFFFFFF bytes: vendor "", 1 comment LYRICS=<zeros>
+    let raw_len: u64 = 16777203u64 // 7 + 16777196
+    let zeros = std.bytes.Bytes.zeroed(16777196u64)
+    let body = std.bytes.Bytes.with_capacity(16777215u64)
+    body.push_u32_le(0u32)
+    body.push_u32_le(1u32)
+    body.push_u32_le(raw_len.to_u32())
+    body.push_str("LYRICS=")
+    body.push_bytes(zeros.view_of())
+    assert body.len() == 16777215u64
+    let out = std.bytes.Bytes.with_capacity(16777300u64)
+    out.push_str("fLaC")
+    out.push_byte(0u8)
+    out.push_byte(0u8)
+    out.push_byte(0u8)
+    out.push_byte(34u8)
+    out.push_bytes(ft_streaminfo().view_of())
+    out.push_byte(0x84u8)
+    out.push_byte(0xFFu8)
+    out.push_byte(0xFFu8)
+    out.push_byte(0xFFu8)
+    out.push_bytes(body.view_of())
+    out.push_bytes([1u8, 2u8])
+    let orig = std.bytes.Bytes.into_vec(move out)
+    let a = analyze_flac_bytes(orig.view_of(), "x.flac")
+    assert a.status == "fixable"
+    let br = build_new_flac_file(orig, "x.flac")
+    assert !br.ok && !br.changed && br.bytes.len() == 0u64
+    assert br.error == "VORBIS_COMMENT block exceeds 16 MiB"
+}
+
+test "flac scan fix dry-run apply backup idempotence on MemFs" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib/A")?
+        let fixable = ft_fixable_flac()
+        let clean = ft_clean_flac()
+        let broken = std.bytes.of_str("not flac")
+        std.sys.Fs.write("/lib/A/02_fix.flac", fixable)?
+        std.sys.Fs.write("/lib/A/clean.flac", clean)?
+        std.sys.Fs.write("/lib/broken.flac", broken)?
+
+        let rep = scan_root("/lib")?
+        assert rep.files_scanned == 3u64 && rep.flac == 3u64 && rep.mp3 == 0u64
+        assert rep.tracks.len() == 3u64
+        assert rep.tracks[0].path == "A/02_fix.flac" && rep.tracks[0].format == "flac"
+        assert rep.tracks[1].path == "A/clean.flac" && rep.tracks[1].format == "flac"
+        assert rep.tracks[2].path == "broken.flac" && rep.tracks[2].format == "flac"
+        assert rep.readable_flac == 2u64 && rep.ok_flac == 1u64 && rep.fixable_flac == 1u64
+        assert rep.ok == 1u64 && rep.fixable == 1u64 && rep.unreadable == 1u64 && rep.unsupported == 0u64
+        assert rep.readable_mp3 == 0u64 && rep.ok_mp3 == 0u64 && rep.fixable_mp3 == 0u64
+        assert rep.tracks[0].status == "fixable" && rep.tracks[0].id3_version == ""
+        assert rep.tracks[0].artist == "i61/tuborosho" && rep.tracks[0].year == "2026-12-25"
+        assert rep.tracks[1].status == "ok" && rep.tracks[1].changes.len() == 0u64
+        assert rep.tracks[2].status == "unreadable" && rep.tracks[2].error == "not a FLAC file (missing fLaC magic)"
+        // read-only scan
+        let again = std.sys.Fs.read("/lib/A/02_fix.flac")?
+        assert std.bytes.eq(again.view_of(), fixable.view_of())
+        let rep2 = scan_root("/lib")?
+        assert std.json.encode(rep) == std.json.encode(rep2)
+
+        // dry-run
+        let dry = fix_root("/lib", false, "", "")?
+        assert !dry.apply && dry.backup_dir == "" && dry.changed_count == 1u64 && dry.failed_count == 0u64
+        assert dry.results.len() == 3u64
+        assert dry.results[0].status == "skipped" && dry.results[0].changes.len() == 6u64
+        assert dry.results[1].status == "unchanged"
+        assert dry.results[2].status == "skipped" && dry.results[2].error.len() > 0u64
+        assert !(std.sys.Fs.exists("/backup")?)
+        let still = std.sys.Fs.read("/lib/A/02_fix.flac")?
+        assert std.bytes.eq(still.view_of(), fixable.view_of())
+
+        // apply with backup
+        let ap = fix_root("/lib", true, "", "/backup")?
+        assert ap.apply && ap.backup_dir == "/backup"
+        assert ap.changed_count == 1u64 && ap.failed_count == 0u64 && ap.changed.len() == 1u64
+        assert ap.changed[0].format == "flac"
+        assert ap.results[0].status == "changed" && ap.results[1].status == "unchanged" && ap.results[2].status == "skipped"
+        let bak = std.sys.Fs.read("/backup/A/02_fix.flac")?
+        assert std.bytes.eq(bak.view_of(), fixable.view_of())
+        let nb = std.sys.Fs.read("/lib/A/02_fix.flac")?
+        assert verify_new_flac(fixable.view_of(), nb.view_of(), "02_fix.flac") == ""
+        let an = analyze_flac_bytes(nb.view_of(), "02_fix.flac")
+        assert an.status == "ok" && an.changes.len() == 0u64
+        assert an.audio_offset == analyze_flac_bytes(fixable.view_of(), "02_fix.flac").audio_offset
+        let clean_after = std.sys.Fs.read("/lib/A/clean.flac")?
+        assert std.bytes.eq(clean_after.view_of(), clean.view_of())
+        let broken_after = std.sys.Fs.read("/lib/broken.flac")?
+        assert std.bytes.eq(broken_after.view_of(), broken.view_of())
+        assert !(std.sys.Fs.exists("/backup/A/clean.flac")?)
+        assert !(std.sys.Fs.exists("/backup/broken.flac")?)
+
+        // second scan / second apply idempotent
+        let scan2 = scan_root("/lib")?
+        assert scan2.fixable == 0u64 && scan2.ok == 2u64 && scan2.readable_flac == 2u64
+        assert scan2.fixable_flac == 0u64 && scan2.ok_flac == 2u64 && scan2.unreadable == 1u64
+        let before2 = std.sys.Fs.read("/lib/A/02_fix.flac")?
+        let ap2 = fix_root("/lib", true, "", "/backup2")?
+        assert ap2.changed_count == 0u64 && ap2.failed_count == 0u64
+        assert !(std.sys.Fs.exists("/backup2")?)
+        let after2 = std.sys.Fs.read("/lib/A/02_fix.flac")?
+        assert std.bytes.eq(before2.view_of(), after2.view_of())
+    }
+}
+
+test "flac fix --only and JSON CLI on MemFs" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let a = ft_fixable_flac()
+        let b = ft_fixable_flac()
+        std.sys.Fs.write("/lib/A.flac", a)?
+        std.sys.Fs.write("/lib/B.flac", b)?
+
+        std.sys.Env.Test.push_arg("scan")
+        std.sys.Env.Test.push_arg("/lib")
+        let c1 = main()
+        assert c1 == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let rep = std.json.decode<ScanReport>(out)?
+        assert rep.flac == 2u64 && rep.fixable_flac == 2u64 && rep.ok_flac == 0u64
+        assert rep.tracks.len() == 2u64 && rep.tracks[0].format == "flac" && rep.tracks[0].status == "fixable"
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Env.Test.push_arg("fix")
+        std.sys.Env.Test.push_arg("/lib")
+        std.sys.Env.Test.push_arg("--only")
+        std.sys.Env.Test.push_arg("A.flac")
+        std.sys.Env.Test.push_arg("--apply")
+        std.sys.Env.Test.push_arg("--backup")
+        std.sys.Env.Test.push_arg("/bak")
+        let c2 = main()
+        assert c2 == 0u8
+        let fr = std.json.decode<FixReport>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert fr.apply && fr.changed_count == 1u64 && fr.failed_count == 0u64 && fr.results.len() == 1u64
+        assert fr.changed[0].format == "flac" && fr.results[0].status == "changed"
+        assert std.sys.Fs.exists("/bak/A.flac")?
+        let after_a = std.sys.Fs.read("/lib/A.flac")?
+        assert analyze_flac_bytes(after_a.view_of(), "A.flac").status == "ok"
+        let after_b = std.sys.Fs.read("/lib/B.flac")?
+        assert std.bytes.eq(after_b.view_of(), b.view_of())
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        std.sys.Env.Test.push_arg("fix")
+        std.sys.Env.Test.push_arg("/lib")
+        std.sys.Env.Test.push_arg("--only")
+        std.sys.Env.Test.push_arg("Nope.flac")
+        let c3 = main()
+        assert c3 == 1u8 && std.sys.Stdio.Capture.stderr_text()?.contains("--only")
+    }
+}
+
+test "flac SimFs fault on backup keeps original intact" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let orig = ft_fixable_flac()
+        std.sys.Fs.write("/lib/A.flac", orig)?
+        let before = std.sys.Fs.read("/lib/A.flac")?
+        // setup write consumed op 1; backup write is op 2 and fails
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 2, space: 0 })
+        let rep = fix_root("/lib", true, "", "/bak")?
+        assert rep.failed_count == 1u64 && rep.changed_count == 0u64
+        assert rep.results[0].status == "failed" && rep.results[0].error.len() > 0u64
+        let after = std.sys.Fs.read("/lib/A.flac")?
+        assert std.bytes.eq(after.view_of(), before.view_of())
+    }
+}
+
+test "flac SimFs fault on target write after backup keeps original intact" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let orig = ft_fixable_flac()
+        std.sys.Fs.write("/lib/A.flac", orig)?
+        let before = std.sys.Fs.read("/lib/A.flac")?
+        // op 1 setup write, op 2 backup write succeeds, op 3 target write fails
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 3, space: 0 })
+        let rep = fix_root("/lib", true, "", "/bak")?
+        assert rep.failed_count == 1u64 && rep.changed_count == 0u64
+        assert rep.results[0].status == "failed" && rep.results[0].error.len() > 0u64
+        let after = std.sys.Fs.read("/lib/A.flac")?
+        assert std.bytes.eq(after.view_of(), before.view_of())
+        let bak = std.sys.Fs.read(join_rel_host("/bak", "A.flac"))?
+        assert std.bytes.eq(bak.view_of(), before.view_of())
+    }
+}
+
+test "flac read-only target fails without touching file or creating backup" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let td = std.r#test.TempDir.with_prefix("lgflac")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let td_path = std.r#test.TempDir.path(td)
+        let flavor = std.path.host_flavor()
+        let lib = std.path.join_in(flavor, td_path, "lib")
+        std.sys.Fs.make_dir_all(lib)?
+        let path = std.path.join_in(flavor, lib, "A.flac")
+        let orig = ft_fixable_flac()
+        std.sys.Fs.write(path, orig)?
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+        defer {
+            let _ = try std.sys.set_file_mode(fd, 420u32)
+            std.sys.Fs.close_quiet(move fd)
+        }
+        std.sys.set_file_mode(fd, 292u32)?
+        let bak = std.path.join_in(flavor, td_path, "bak")
+        let rep = fix_root(lib, true, "", bak)?
+        assert rep.changed_count == 0u64 && rep.failed_count == 1u64
+        assert rep.results.len() == 1u64 && rep.results[0].status == "failed"
+        assert rep.results[0].error.contains("not writable")
+        assert !(std.sys.Fs.exists(bak)?)
+        let after = std.sys.Fs.read(path)?
+        assert std.bytes.eq(after.view_of(), orig.view_of())
+    }
+}

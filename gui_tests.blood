@@ -1,0 +1,1197 @@
+/// Headless tests for the library-guard GUI: model helpers, pure update transitions and full
+/// `draw`/`update` scenarios through `ui.Scene` + `ui.FakeShell` (no window is opened).
+namespace library_guard.gui
+
+// ---------------------------------------------------------------------------
+// Synthetic report fixtures
+
+fn gt_change(frame: str, before: str, after: str) -> library_guard.Change {
+    library_guard.Change { frame: frame.clone(), before: before.clone(), after: after.clone() }
+}
+
+fn gt_track(path: str, format: str, status: str) -> library_guard.TrackReport {
+    library_guard.TrackReport {
+        path: path.clone()
+        format: format.clone()
+        status: status.clone()
+        error: ""
+        id3_version: ""
+        artist: ""
+        album_artist: ""
+        album: ""
+        title: ""
+        track: ""
+        disc: ""
+        year: ""
+        mb_album_id: ""
+        issues: Vec.new()
+        warnings: Vec.new()
+        changes: Vec.new()
+    }
+}
+
+fn gt_count(code: str, count: u64) -> library_guard.Count {
+    library_guard.Count { code: code.clone(), count: count }
+}
+
+/// Builds a ScanReport with the same aggregate semantics as `library_guard.scan_root`.
+fn gt_report(move tracks: Vec<library_guard.TrackReport>, move summary: Vec<library_guard.Count>) -> library_guard.ScanReport {
+    let mp3: u64 = 0u64
+    let flac: u64 = 0u64
+    let readable_mp3: u64 = 0u64
+    let readable_flac: u64 = 0u64
+    let ok_mp3: u64 = 0u64
+    let ok_flac: u64 = 0u64
+    let fixable_mp3: u64 = 0u64
+    let fixable_flac: u64 = 0u64
+    let unreadable: u64 = 0u64
+    let unsupported: u64 = 0u64
+    let ok: u64 = 0u64
+    let fixable: u64 = 0u64
+    let warnings: u64 = 0u64
+    for i in 0..tracks.len() {
+        let t = tracks[i]
+        if t.format == "flac" { flac += 1u64 } else { mp3 += 1u64 }
+        if t.warnings.len() > 0u64 { warnings += 1u64 }
+        if t.status == "ok" {
+            ok += 1u64
+            if t.format == "flac" { ok_flac += 1u64; readable_flac += 1u64 } else { ok_mp3 += 1u64; readable_mp3 += 1u64 }
+        } else if t.status == "fixable" {
+            fixable += 1u64
+            if t.format == "flac" { fixable_flac += 1u64; readable_flac += 1u64 } else { fixable_mp3 += 1u64; readable_mp3 += 1u64 }
+        } else if t.status == "unreadable" {
+            unreadable += 1u64
+        } else if t.status == "unsupported" {
+            unsupported += 1u64
+        }
+    }
+    library_guard.ScanReport {
+        root: "C:\\lib"
+        files_scanned: tracks.len()
+        audio: mp3 + flac
+        mp3: mp3
+        flac: flac
+        m4a: 0u64
+        other_audio: 0u64
+        readable_mp3: readable_mp3
+        readable_flac: readable_flac
+        ok_mp3: ok_mp3
+        fixable_mp3: fixable_mp3
+        ok_flac: ok_flac
+        fixable_flac: fixable_flac
+        unreadable: unreadable
+        unsupported: unsupported
+        ok: ok
+        fixable: fixable
+        with_warnings: warnings
+        warnings_summary: move summary
+        tracks: move tracks
+    }
+}
+
+/// 11 tracks: 4 fixable (2 MP3, 2 FLAC), 3 ok (1 MP3, 2 FLAC), 2 unreadable, 1 unsupported, 1 no_id3.
+fn gt_sample_tracks() -> Vec<library_guard.TrackReport> {
+    let ts: Vec<library_guard.TrackReport> = Vec.new()
+    // 0: MP3 fixable, ID3v2.4, stale MusicBrainz Album Id
+    let t0 = gt_track("Bladee — GLUEE/1. Bladee - Deletee (Intro).mp3", "mp3", "fixable")
+    t0.id3_version = "2.4"
+    t0.artist = "Bladee"
+    t0.album_artist = "Bladee"
+    t0.album = "GLUEE"
+    t0.title = "Deletee (Intro)"
+    t0.track = "1"
+    t0.disc = "1/1"
+    t0.year = "2024"
+    t0.mb_album_id = "6343c3c7-4416-4c90-86f8-71018448eca1"
+    t0.issues.push("mb_id_mismatch")
+    t0.changes.push(gt_change("TXXX:MusicBrainz Album Id", "6343c3c7-4416-4c90-86f8-71018448eca1", "9f64390d-51e0-316b-018d-8a09ff14ce3a"))
+    ts.push(move t0)
+    // 1: MP3 ok + missing_year
+    let t1 = gt_track("Платина — Король/3. Платина - Король.mp3", "mp3", "ok")
+    t1.id3_version = "2.4"
+    t1.artist = "Платина"
+    t1.album_artist = "Платина"
+    t1.album = "Король"
+    t1.title = "Король"
+    t1.warnings.push("missing_year")
+    ts.push(move t1)
+    // 2: MP3 fixable, ID3v2.3, two edits + warning
+    let t2 = gt_track("i61 — FOG/3. i61, tuborosho - МУЗЫКА ДЛЯ ПАЦАНОВ.mp3", "mp3", "fixable")
+    t2.id3_version = "2.3"
+    t2.artist = "i61/tuborosho"
+    t2.album_artist = "i61"
+    t2.album = "FOG"
+    t2.title = "МУЗЫКА ДЛЯ ПАЦАНОВ"
+    t2.track = "3/12"
+    t2.disc = ""
+    t2.year = "2025"
+    t2.mb_album_id = "b1c2d3e4-5f60-4718-9a0b-1c2d3e4f5a6b"
+    t2.issues.push("artist_needs_norm")
+    t2.issues.push("disc_empty")
+    t2.warnings.push("track_total_present")
+    t2.changes.push(gt_change("TPE1", "i61/tuborosho", "i61 / tuborosho"))
+    t2.changes.push(gt_change("TPOS", "", "1/1"))
+    ts.push(move t2)
+    // 3: FLAC fixable (DATE + MUSICBRAINZ_ALBUMID)
+    let t3 = gt_track("01 Жучий флекс.flac", "flac", "fixable")
+    t3.artist = "Платина & PLOHOYPAREN"
+    t3.album_artist = "Платина"
+    t3.album = "Король"
+    t3.title = "Жучий флекс"
+    t3.track = "1"
+    t3.disc = "1"
+    t3.year = "2026-12-25"
+    t3.mb_album_id = "a53a9fa8-c667-4e43-bbf2-5c06ba773475"
+    t3.issues.push("date_non_year")
+    t3.issues.push("mb_id_mismatch")
+    t3.changes.push(gt_change("DATE", "2026-12-25", "2026"))
+    t3.changes.push(gt_change("MUSICBRAINZ_ALBUMID", "a53a9fa8-c667-4e43-bbf2-5c06ba773475", "4329dac5-22c0-f683-c3c7-299521175a42"))
+    ts.push(move t3)
+    // 4: FLAC ok clean
+    let t4 = gt_track("Artist — Album/01_clean.flac", "flac", "ok")
+    t4.artist = "Artist"
+    t4.album_artist = "Artist"
+    t4.album = "Album"
+    t4.title = "Clean"
+    t4.year = "2024"
+    ts.push(move t4)
+    // 5: FLAC unreadable
+    let t5 = gt_track("Singles/05_broken_magic.flac", "flac", "unreadable")
+    t5.error = "not a FLAC file (missing fLaC magic)"
+    ts.push(move t5)
+    // 6: FLAC unsupported (no VORBIS_COMMENT)
+    let t6 = gt_track("Singles/05_broken_no_vc.flac", "flac", "unsupported")
+    t6.error = "missing VORBIS_COMMENT block"
+    ts.push(move t6)
+    // 7: MP3 unreadable (empty file)
+    let t7 = gt_track("Yeat — Luh Leakyz_ Volume 1/1. Yeat - Lil Krazy.mp3", "mp3", "unreadable")
+    t7.error = "empty file"
+    ts.push(move t7)
+    // 8: MP3 without ID3 tag
+    let t8 = gt_track("No Tags.mp3", "mp3", "no_id3")
+    t8.id3_version = ""
+    t8.error = "missing ID3v2 tag"
+    ts.push(move t8)
+    // 9: FLAC ok with two warnings (missing artist / album artist)
+    let t9 = gt_track("07_empty_artist.flac", "flac", "ok")
+    t9.title = "Без исполнителя"
+    t9.warnings.push("missing_artist")
+    t9.warnings.push("missing_album_artist")
+    ts.push(move t9)
+    // 10: FLAC fixable with lowercase comment keys
+    let t10 = gt_track("03_lowercase.flac", "flac", "fixable")
+    t10.artist = "Artist"
+    t10.album_artist = "Artist"
+    t10.album = "Album"
+    t10.title = "Lowercase"
+    t10.year = "2024-05-01"
+    t10.mb_album_id = "00000000-0000-0000-0000-000000000000"
+    t10.issues.push("date_non_year")
+    t10.issues.push("mb_id_mismatch")
+    t10.changes.push(gt_change("date", "2024-05-01", "2024"))
+    t10.changes.push(gt_change("musicbrainz_albumid", "00000000-0000-0000-0000-000000000000", "11111111-2222-3333-4444-555555555555"))
+    ts.push(move t10)
+    ts
+}
+
+fn gt_sample_summary() -> Vec<library_guard.Count> {
+    [gt_count("missing_year", 1u64), gt_count("track_total_present", 1u64), gt_count("missing_artist", 1u64)]
+}
+
+fn gt_sample() -> library_guard.ScanReport {
+    let ts = gt_sample_tracks()
+    let sm = gt_sample_summary()
+    gt_report(move ts, move sm)
+}
+
+fn gt_backup() -> str { r"C:\backup\2026-12-27_120000" }
+
+fn gt_app() -> App {
+    let s = App.new(DEFAULT_PATH)
+    let rep = gt_sample()
+    scan_done(mut s, move rep, gt_backup())
+    s
+}
+
+/// Report after a fully successful apply: tracks 0, 2, 3, 10 are now ok (warnings kept).
+fn gt_after_tracks() -> Vec<library_guard.TrackReport> {
+    let ts = gt_sample_tracks()
+    ts[0u64].status = "ok"
+    ts[0u64].issues.clear()
+    ts[0u64].changes.clear()
+    ts[0u64].mb_album_id = "9f64390d-51e0-316b-018d-8a09ff14ce3a"
+    ts[2u64].status = "ok"
+    ts[2u64].issues.clear()
+    ts[2u64].changes.clear()
+    ts[2u64].artist = "i61 / tuborosho"
+    ts[2u64].disc = "1/1"
+    ts[3u64].status = "ok"
+    ts[3u64].issues.clear()
+    ts[3u64].changes.clear()
+    ts[3u64].year = "2026"
+    ts[10u64].status = "ok"
+    ts[10u64].issues.clear()
+    ts[10u64].changes.clear()
+    ts[10u64].year = "2024"
+    ts
+}
+
+fn gt_fix_report_ok() -> library_guard.FixReport {
+    let original = gt_sample_tracks()
+    let changed: Vec<library_guard.TrackReport> = Vec.new()
+    changed.push(original[0u64].clone())
+    changed.push(original[2u64].clone())
+    changed.push(original[3u64].clone())
+    changed.push(original[10u64].clone())
+    library_guard.FixReport {
+        root: "C:\\lib"
+        apply: true
+        backup_dir: gt_backup()
+        changed_count: 4u64
+        failed_count: 0u64
+        changed: move changed
+        results: Vec.new()
+    }
+}
+
+fn gt_fix_report_partial() -> library_guard.FixReport {
+    let original = gt_sample_tracks()
+    let changed: Vec<library_guard.TrackReport> = Vec.new()
+    changed.push(original[0u64].clone())
+    let results: Vec<library_guard.FixResult> = Vec.new()
+    results.push(library_guard.FixResult { path: original[0u64].path.clone(), status: "changed", error: "", changes: original[0u64].changes.clone() })
+    results.push(library_guard.FixResult { path: original[2u64].path.clone(), status: "failed", error: "target not writable: access denied", changes: Vec.new() })
+    results.push(library_guard.FixResult { path: original[3u64].path.clone(), status: "failed", error: "backup write: disk full", changes: Vec.new() })
+    results.push(library_guard.FixResult { path: original[10u64].path.clone(), status: "failed", error: "read: sharing violation", changes: Vec.new() })
+    library_guard.FixReport {
+        root: "C:\\lib"
+        apply: true
+        backup_dir: gt_backup()
+        changed_count: 1u64
+        failed_count: 3u64
+        changed: move changed
+        results: move results
+    }
+}
+
+fn gt_after_partial_tracks() -> Vec<library_guard.TrackReport> {
+    let ts = gt_sample_tracks()
+    ts[0u64].status = "ok"
+    ts[0u64].issues.clear()
+    ts[0u64].changes.clear()
+    ts
+}
+
+fn no_cmds() -> ui.Cmds<Msg> { ui.Cmds.new<Msg>() }
+
+// ---------------------------------------------------------------------------
+// Scene helpers
+
+fn gt_step(mut w: ui.Scene<Msg>, app: App) {
+    let sh = ui.FakeShell {}
+    let _ = w.step_with(app, mut sh, ui.OutlineText {}, draw)
+}
+
+fn gt_refresh(mut w: ui.Scene<Msg>, app: App) {
+    ui.Scene.invalidate(mut w)
+    gt_step(mut w, app)
+}
+
+fn gt_activate(mut w: ui.Scene<Msg>, mut app: App, id: ui.Id) {
+    w.input_with(mut app, .Activate { id: id }, draw, update)
+}
+
+fn gt_declared(w: ui.Scene<Msg>, id: ui.Id) -> bool { w.slab.v.decl.find(id) is .Some(_) }
+
+fn gt_text(w: ui.Scene<Msg>, id: ui.Id) -> str {
+    match w.slab.v.decl.find(id) {
+        .Some(node) => {
+            let n = node.to_u64()
+            let at = w.slab.v.decl.text_at[n].to_u64()
+            let len = w.slab.v.decl.text_len[n].to_u64()
+            let bytes: [u8] = w.slab.v.decl.bytes
+            std.text.from_utf8_lossy(bytes[at..at + len])
+        }
+        .None => ""
+    }
+}
+
+fn frame_id() -> ui.Id { ui.key("root").child("frame") }
+fn main_id() -> ui.Id { frame_id().child("main") }
+fn rows_id() -> ui.Id { main_id().child("list_panel").child("rows") }
+fn rows_empty_id() -> ui.Id { main_id().child("list_panel").child("rows_empty") }
+fn toolbar_id() -> ui.Id { main_id().child("list_panel").child("toolbar") }
+fn detail_id() -> ui.Id { main_id().child("detail_panel") }
+fn detail_content_id() -> ui.Id { detail_id().child("detail_body").child("detail_content") }
+fn apply_id() -> ui.Id { detail_id().child("detail_foot").child("apply") }
+fn safety_text_id() -> ui.Id { detail_id().child("detail_foot").child("safety").child("text") }
+fn toast_id() -> ui.Id { ui.key("root").child("toast") }
+fn toast_card_id() -> ui.Id { toast_id().child("toast_layer").child("toast_card") }
+fn dialog_id() -> ui.Id { ui.key("root").child("dialog") }
+fn panel_id() -> ui.Id { dialog_id().child("dialog_mid").child("panel") }
+fn confirm_id() -> ui.Id { panel_id().child("actions").child("confirm") }
+fn cancel_id() -> ui.Id { panel_id().child("actions").child("cancel") }
+fn search_id() -> ui.Id { toolbar_id().child("search") }
+fn path_id() -> ui.Id { frame_id().child("source").child("path") }
+fn scan_id() -> ui.Id { frame_id().child("source").child("scan") }
+fn summary_id() -> ui.Id { frame_id().child("summary") }
+
+// ---------------------------------------------------------------------------
+// Pure model / state tests
+
+test "parse_launch handles --library forms, help and errors" {
+    let d = parse_launch([])
+    assert d.error == "" && !d.help && d.path == DEFAULT_PATH
+    let a = parse_launch(["--library", r"D:\music\lib"])
+    assert a.error == "" && a.path == r"D:\music\lib"
+    let b = parse_launch([r"--library=E:\flac\lib"])
+    assert b.error == "" && b.path == r"E:\flac\lib"
+    let c = parse_launch(["--library"])
+    assert std.text.contains(c.error, "--library")
+    let e = parse_launch(["--library="])
+    assert std.text.contains(e.error, "--library")
+    let h = parse_launch(["--help"])
+    assert h.help && h.error == ""
+    let u = parse_launch(["--bogus"])
+    assert std.text.contains(u.error, "--bogus")
+}
+
+test "labels: formats, frames (case-insensitive), issues, warnings, errors" {
+    let ts = gt_sample_tracks()
+    // Format chips
+    assert format_chip(ts[0u64]) == "MP3 · ID3v2.4"
+    assert format_chip(ts[2u64]) == "MP3 · ID3v2.3"
+    assert format_chip(ts[3u64]) == "FLAC · Vorbis"
+    assert format_chip(ts[5u64]) == "FLAC · не читается"
+    assert format_chip(ts[6u64]) == "FLAC · не поддерживается"
+    assert format_chip(ts[7u64]) == "MP3 · не читается"
+    assert format_chip(ts[8u64]) == "MP3 · нет ID3"
+    // Status labels & row chips
+    assert status_label(ts[0u64]) == "Можно исправить" && track_chip(ts[0u64]) == "1 правка"
+    assert status_label(ts[2u64]) == "Можно исправить" && track_chip(ts[2u64]) == "2 правки"
+    assert status_label(ts[1u64]) == "В порядке · есть замечания" && track_chip(ts[1u64]) == "1 предупр."
+    assert status_label(ts[4u64]) == "В порядке" && track_chip(ts[4u64]) == "ОК"
+    assert status_label(ts[7u64]) == "Битый файл" && track_chip(ts[7u64]) == "битый"
+    assert status_label(ts[8u64]) == "Нет ID3-тега" && track_chip(ts[8u64]) == "нет ID3"
+    assert status_label(ts[6u64]) == "Не поддерживается" && track_chip(ts[6u64]) == "не MP3"
+    // Untagged rows fall back to the file name
+    assert display_title(ts[7u64]) == "1. Yeat - Lil Krazy.mp3"
+    assert display_title(ts[8u64]) == "No Tags.mp3"
+    assert display_title(ts[3u64]) == "Жучий флекс"
+    // Frame hints are case-insensitive and cover ID3 + Vorbis keys
+    assert frame_hint("TDRC") == "Год" && frame_hint("DATE") == "Год" && frame_hint("date") == "Год"
+    assert frame_hint("MUSICBRAINZ_ALBUMID") == "ID альбома" && frame_hint("musicbrainz_albumid") == "ID альбома"
+    assert frame_hint("TXXX:MusicBrainz Album Id") == "ID альбома"
+    assert frame_hint("TPE1") == "Исполнитель" && frame_hint("artist") == "Исполнитель" && frame_hint("ARTIST") == "Исполнитель"
+    assert frame_hint("TPE2") == "Альбомный исполнитель" && frame_hint("albumartist") == "Альбомный исполнитель"
+    assert frame_hint("album") == "Альбом" && frame_hint("title") == "Название"
+    assert frame_hint("tracknumber") == "Номер трека" && frame_hint("discnumber") == "Диск"
+    assert frame_hint("WEIRD_KEY") == "Тег"
+    // Issue labels
+    assert issue_label("mb_id_missing") == "Нет MusicBrainz Album Id"
+    assert issue_label("mb_id_mismatch") == "MusicBrainz Album Id не совпадает с каноническим"
+    assert issue_label("date_non_year") == "Год записан не в формате ГГГГ"
+    assert issue_label("artist_needs_norm") == "Исполнитель с тесным слэшем или feat."
+    assert std.text.contains(issue_label("album_empty"), "Singles")
+    assert std.text.contains(issue_label("title_empty"), "имени файла")
+    assert std.text.contains(issue_label("title_leading_number"), "Номер трека")
+    assert std.text.contains(issue_label("disc_empty"), "1/1")
+    assert issue_label("spam_meta") == "Спам или лишние пробелы в тегах"
+    assert issue_label("spam_url") == "Спам-ссылка в тегах"
+    assert issue_label("missing_album_artist") == "Не указан Album Artist"
+    assert issue_label("unknown_code") == "unknown_code"
+    // Warning labels
+    assert warning_label("missing_year") == "Нет года — не восстанавливается"
+    assert std.text.contains(warning_label("date_non_year"), "Год не распознан")
+    assert std.text.contains(warning_label("track_total_present"), "n/total")
+    assert std.text.contains(warning_label("tpe2_collab"), "Album Artist")
+    assert std.text.contains(warning_label("spam_url"), "vk.com")
+    assert warning_label("missing_artist") == "Не указан исполнитель"
+    assert warning_label("missing_album_artist") == "Не указан Album Artist"
+    assert warning_label("missing_title") == "Не указано название"
+    assert warning_label("zzz") == "zzz"
+    assert warning_short("missing_year") == "нет года"
+    assert warning_short("track_total_present") == "трек n/total"
+    // Error hints
+    assert error_label("empty file") == "Файл пустой (0 байт)"
+    assert std.text.contains(error_label("not a FLAC file (missing fLaC magic)"), "fLaC")
+    assert error_label("missing VORBIS_COMMENT block") == "Нет блока VORBIS_COMMENT"
+    assert error_label("some unknown error") == "some unknown error"
+    assert error_label("") == "Причина не указана"
+}
+
+test "counts: sample report totals, formats, top warning" {
+    let rep = gt_sample()
+    let c = count_tracks(rep.tracks, rep.warnings_summary)
+    assert c.total == 11u64
+    assert c.ok == 3u64 && c.fixable == 4u64 && c.fixable_changes == 7u64
+    assert c.warnings == 3u64
+    assert c.broken == 4u64 && c.unreadable == 2u64 && c.unsupported == 1u64 && c.no_id3 == 1u64
+    assert c.readable_mp3 == 3u64 && c.readable_flac == 4u64
+    assert c.ok_mp3 == 1u64 && c.fixable_mp3 == 2u64 && c.ok_flac == 2u64 && c.fixable_flac == 2u64
+    assert c.ok + c.fixable == c.readable_mp3 + c.readable_flac
+    assert c.top_warning == "missing_year" && c.top_warning_count == 1u64
+    // The most frequent warning wins (real library: track_total_present 1441 > missing_year 1328).
+    let summary: Vec<library_guard.Count> = [gt_count("missing_year", 1328u64), gt_count("spam_url", 19u64), gt_count("tpe2_collab", 47u64), gt_count("track_total_present", 1441u64)]
+    let empty: Vec<library_guard.TrackReport> = Vec.new()
+    let c2 = count_tracks(empty, summary)
+    assert c2.top_warning == "track_total_present" && c2.top_warning_count == 1441u64
+    assert c2.total == 0u64 && c2.top_warning_count > 0u64
+}
+
+test "tabs and search filter the sample report" {
+    let rep = gt_sample()
+    let c = count_tracks(rep.tracks, rep.warnings_summary)
+    assert tab_count(Tab.All, c) == 11u64 && tab_count(Tab.Fixable, c) == 4u64
+    assert tab_count(Tab.Warnings, c) == 3u64 && tab_count(Tab.Broken, c) == 4u64
+    let all = visible_tracks(rep.tracks, Tab.All, "")
+    let fix = visible_tracks(rep.tracks, Tab.Fixable, "")
+    let warn = visible_tracks(rep.tracks, Tab.Warnings, "")
+    let broken = visible_tracks(rep.tracks, Tab.Broken, "")
+    assert all.len() == 11u64 && fix.len() == 4u64 && warn.len() == 3u64 && broken.len() == 4u64
+    assert fix == [0u64, 2u64, 3u64, 10u64]
+    assert warn == [1u64, 2u64, 9u64]
+    assert broken == [5u64, 6u64, 7u64, 8u64]
+    // Search: case-insensitive, Cyrillic, album/path, multi-token.
+    let del = visible_tracks(rep.tracks, Tab.All, "DELETEE")
+    assert del.len() == 1u64 && del[0u64] == 0u64
+    let multi = visible_tracks(rep.tracks, Tab.All, "bladee intro")
+    assert multi.len() == 1u64 && multi[0u64] == 0u64
+    let korol = visible_tracks(rep.tracks, Tab.All, "король")
+    assert korol == [1u64, 3u64]
+    let flac = visible_tracks(rep.tracks, Tab.All, "flac")
+    assert flac.len() == 6u64
+    let digits = visible_tracks(rep.tracks, Tab.All, "05")
+    assert digits.len() == 2u64
+    assert visible_tracks(rep.tracks, Tab.All, "zzzz-no-such").len() == 0u64
+    assert visible_tracks(rep.tracks, Tab.Fixable, "flac") == [3u64, 10u64]
+}
+
+test "fresh scan selects the first fixable track and scrolls to it" {
+    let base = App.new(DEFAULT_PATH)
+    assert base.mode is Mode.Empty && base.tracks.len() == 0u64
+    let rep = gt_sample()
+    scan_done(mut base, move rep, gt_backup())
+    assert base.mode is Mode.Ready && base.pending is Effect.None
+    assert base.selected == .Some(0u64) && base.scroll_y == 0.0
+    assert selected_visible_pos(base) == .Some(0u64)
+    assert base.backup_dir == gt_backup()
+    assert apply_enabled(base) && apply_button_label(base) == "Применить 7 правок…"
+    // Report where ok rows come first: the first fixable is selected and the list scrolls to it.
+    let ts: Vec<library_guard.TrackReport> = Vec.new()
+    let k: u64 = 0u64
+    while k < 3u64 {
+        let ok = gt_track("ok_${k}.mp3", "mp3", "ok")
+        ts.push(move ok)
+        k += 1u64
+    }
+    let fx = gt_track("fix.flac", "flac", "fixable")
+    fx.changes.push(gt_change("DATE", "2025-01-02", "2025"))
+    ts.push(move fx)
+    let sm: Vec<library_guard.Count> = Vec.new()
+    let rep2 = gt_report(move ts, move sm)
+    let s2 = App.new("C:\\x")
+    scan_done(mut s2, move rep2, "C:\\b")
+    assert s2.selected == .Some(3u64)
+    assert s2.scroll_y == 3.0 * ROW_H
+    assert s2.tab is Tab.All
+}
+
+test "tabs, search, selection, reset and scroll in update" {
+    let s = gt_app()
+    let _ = update(mut s, Msg.SetTab { tab: Tab.Fixable }, no_cmds())
+    assert s.tab is Tab.Fixable && s.visible.len() == 4u64 && s.selected == .Some(0u64)
+    let _ = update(mut s, Msg.Select { id: 3u64 }, no_cmds())
+    assert s.selected == .Some(3u64) && selection_is_flac(s)
+    let _ = update(mut s, Msg.SetTab { tab: Tab.Warnings }, no_cmds())
+    assert s.visible == [1u64, 2u64, 9u64] && s.selected == .Some(1u64) && !selection_is_flac(s)
+    let _ = update(mut s, Msg.Select { id: 9u64 }, no_cmds())
+    assert s.selected == .Some(9u64) && selection_is_flac(s)
+    let _ = update(mut s, Msg.Select { id: 999u64 }, no_cmds())
+    assert s.selected == .Some(9u64)
+    let _ = update(mut s, Msg.SetTab { tab: Tab.Broken }, no_cmds())
+    assert s.visible == [5u64, 6u64, 7u64, 8u64] && s.selected == .Some(5u64)
+    // Search through update
+    let _ = update(mut s, Msg.SetTab { tab: Tab.All }, no_cmds())
+    let _ = update(mut s, Msg.QueryChanged { value: "жучий" }, no_cmds())
+    assert s.visible == [3u64] && s.selected == .Some(3u64)
+    let _ = update(mut s, Msg.QueryChanged { value: "zzzz" }, no_cmds())
+    assert s.visible.len() == 0u64 && s.selected is .None
+    let _ = update(mut s, Msg.ClearQuery, no_cmds())
+    assert s.query == "" && s.visible.len() == 11u64 && s.selected is .Some(_)
+    let _ = update(mut s, Msg.SetTab { tab: Tab.Warnings }, no_cmds())
+    let _ = update(mut s, Msg.QueryChanged { value: "король" }, no_cmds())
+    let _ = update(mut s, Msg.ResetFilters, no_cmds())
+    assert s.tab is Tab.All && s.query == "" && s.visible.len() == 11u64
+    // Scroll
+    let _ = update(mut s, Msg.ListScroll { dy: 120.0 }, no_cmds())
+    assert s.scroll_y == 120.0
+    let _ = update(mut s, Msg.ListScroll { dy: -500.0 }, no_cmds())
+    assert s.scroll_y == 0.0
+    s.scroll_y = 999999.0
+    assert clamped_scroll(s, 391.0) == 11.0 * ROW_H - 391.0
+    s.scroll_y = -5.0
+    assert clamped_scroll(s, 391.0) == 0.0
+}
+
+test "scan start resets state and sets pending; dialog blocks scan; scan_failed clears report" {
+    let s = gt_app()
+    let _ = update(mut s, Msg.SetTab { tab: Tab.Fixable }, no_cmds())
+    let _ = update(mut s, Msg.QueryChanged { value: "bladee" }, no_cmds())
+    s.applied_once = true
+    s.toast = .Some(Toast { tone: ToastTone.Ok, title: "old", detail: "" })
+    let _ = update(mut s, Msg.Scan, no_cmds())
+    assert s.mode is Mode.Scanning && s.pending is Effect.Scan
+    assert s.tab is Tab.All && s.query == "" && s.selected is .None && s.scroll_y == 0.0
+    assert s.toast is .None && !s.applied_once && s.backup_dir == ""
+    // Dialog open: Scan is ignored.
+    let s2 = gt_app()
+    let _ = update(mut s2, Msg.OpenConfirm, no_cmds())
+    let _ = update(mut s2, Msg.Scan, no_cmds())
+    assert s2.dialog is Dialog.Confirm && s2.mode is Mode.Ready && s2.pending is Effect.None
+    // Scan failure drops stale rows and leaves the error state.
+    scan_failed(mut s, "Папка недоступна: not found: Q:\\nope")
+    assert s.mode is Mode.Error && s.pending is Effect.None
+    assert std.text.contains(s.error_msg, "Q:\\nope")
+    assert s.tracks.len() == 0u64 && s.visible.len() == 0u64 && s.selected is .None
+    assert s.counts.total == 0u64 && apply_button_label(s) == "Правок нет — всё в порядке"
+}
+
+test "confirm flow -> pending Apply -> apply_finished installs rescan report and success toast" {
+    let s = gt_app()
+    let _ = update(mut s, Msg.OpenConfirm, no_cmds())
+    assert s.dialog is Dialog.Confirm && !apply_enabled(s)
+    let _ = update(mut s, Msg.CancelDialog, no_cmds())
+    assert s.dialog is Dialog.Closed && apply_enabled(s)
+    let _ = update(mut s, Msg.OpenConfirm, no_cmds())
+    let _ = update(mut s, Msg.ConfirmApply, no_cmds())
+    assert s.dialog is Dialog.Applying && s.pending is Effect.Apply
+    assert confirm_label(s) == "Применяю…"
+    // Cancel / second confirm are ignored while applying; update never clears pending.
+    let _ = update(mut s, Msg.CancelDialog, no_cmds())
+    let _ = update(mut s, Msg.ConfirmApply, no_cmds())
+    let _ = update(mut s, Msg.OpenConfirm, no_cmds())
+    assert s.dialog is Dialog.Applying && s.pending is Effect.Apply
+    // Effect completes: FixReport + refreshed ScanReport.
+    let fr = gt_fix_report_ok()
+    let ts = gt_after_tracks()
+    let sm: Vec<library_guard.Count> = Vec.new()
+    let rep = gt_report(move ts, move sm)
+    apply_finished(mut s, fr, .Some(move rep), r"C:\backup\next", "")
+    assert s.dialog is Dialog.Closed && s.pending is Effect.None && s.applied_once
+    assert s.counts.total == 11u64 && s.counts.ok == 7u64 && s.counts.fixable == 0u64
+    assert s.counts.fixable_changes == 0u64 && s.counts.broken == 4u64 && s.counts.warnings == 3u64
+    assert !apply_enabled(s) && apply_button_label(s) == "Правок нет — всё в порядке"
+    assert s.tracks[0u64].status == "ok"
+    assert s.tracks[0u64].mb_album_id == "9f64390d-51e0-316b-018d-8a09ff14ce3a"
+    assert s.tracks[3u64].year == "2026"
+    assert s.backup_dir == r"C:\backup\next"
+    // Success toast carries the REAL FixReport: 4 files, 0 errors, 7 applied edits, backup path.
+    let t = s.toast ?? Toast { tone: ToastTone.Danger, title: "", detail: "" }
+    assert t.tone is ToastTone.Ok
+    assert t.title == "Готово: 4 файла исправлено, 0 ошибок"
+    assert t.detail == r"Правок: 7 · резервная копия: C:\backup\2026-12-27_120000"
+    // Selection stayed on track 0 (now ok); disabled apply does nothing; toast can be dismissed.
+    assert s.selected == .Some(0u64)
+    let _ = update(mut s, Msg.OpenConfirm, no_cmds())
+    assert s.dialog is Dialog.Closed
+    let _ = update(mut s, Msg.DismissToast, no_cmds())
+    assert s.toast is .None
+    let _ = update(mut s, Msg.Noop, no_cmds())
+}
+
+test "apply from the Fixable tab returns to All once nothing is fixable" {
+    let s = gt_app()
+    let _ = update(mut s, Msg.SetTab { tab: Tab.Fixable }, no_cmds())
+    assert s.visible.len() == 4u64
+    let _ = update(mut s, Msg.OpenConfirm, no_cmds())
+    let _ = update(mut s, Msg.ConfirmApply, no_cmds())
+    let fr = gt_fix_report_ok()
+    let ts = gt_after_tracks()
+    let sm: Vec<library_guard.Count> = Vec.new()
+    let rep = gt_report(move ts, move sm)
+    apply_finished(mut s, fr, .Some(move rep), "", "")
+    assert s.tab is Tab.All && s.visible.len() == 11u64 && s.selected == .Some(0u64)
+    assert s.tracks[0u64].status == "ok"
+}
+
+test "partial apply failure: danger toast with failed_count and first error, remaining fixable kept" {
+    let s = gt_app()
+    let _ = update(mut s, Msg.SetTab { tab: Tab.Fixable }, no_cmds())
+    let _ = update(mut s, Msg.OpenConfirm, no_cmds())
+    let _ = update(mut s, Msg.ConfirmApply, no_cmds())
+    let fr = gt_fix_report_partial()
+    let ts = gt_after_partial_tracks()
+    let sm: Vec<library_guard.Count> = Vec.new()
+    let rep = gt_report(move ts, move sm)
+    apply_finished(mut s, fr, .Some(move rep), "C:\\backup\\next", "")
+    assert s.dialog is Dialog.Closed && s.pending is Effect.None && s.applied_once
+    assert s.counts.ok == 4u64 && s.counts.fixable == 3u64 && s.counts.fixable_changes == 6u64
+    assert s.tab is Tab.Fixable && s.visible.len() == 3u64
+    assert apply_enabled(s) && apply_button_label(s) == "Применить 6 правок…"
+    let t = s.toast ?? Toast { tone: ToastTone.Ok, title: "", detail: "" }
+    assert t.tone is ToastTone.Danger
+    assert t.title == "Готово: 1 файл исправлено, 3 ошибки"
+    // First failed result (track 2) + backup dir.
+    assert std.text.contains(t.detail, "target not writable: access denied")
+    assert std.text.contains(t.detail, r"C:\backup\2026-12-27_120000")
+    assert !std.text.contains(t.detail, "disk full")
+}
+
+test "apply_failed keeps the report and shows a danger toast; rescan failure shows error state" {
+    let s = gt_app()
+    let _ = update(mut s, Msg.OpenConfirm, no_cmds())
+    let _ = update(mut s, Msg.ConfirmApply, no_cmds())
+    apply_failed(mut s, "fix: backup directory must be outside the library")
+    assert s.dialog is Dialog.Closed && s.pending is Effect.None
+    assert s.counts.fixable == 4u64 && s.counts.fixable_changes == 7u64 && apply_enabled(s)
+    assert s.tracks.len() == 11u64
+    let t = s.toast ?? Toast { tone: ToastTone.Ok, title: "", detail: "" }
+    assert t.tone is ToastTone.Danger && t.title == "Не удалось применить правки"
+    assert std.text.contains(t.detail, "backup directory")
+    // Apply succeeded, but the follow-up scan failed: result toast stays, stale rows are dropped.
+    let s2 = gt_app()
+    let _ = update(mut s2, Msg.OpenConfirm, no_cmds())
+    let _ = update(mut s2, Msg.ConfirmApply, no_cmds())
+    let fr = gt_fix_report_ok()
+    apply_finished(mut s2, fr, .None, "", "Папка недоступна: gone")
+    assert s2.mode is Mode.Error && std.text.contains(s2.error_msg, "повторный скан не удался")
+    assert s2.tracks.len() == 0u64 && s2.dialog is Dialog.Closed && s2.pending is Effect.None
+    let t2 = s2.toast ?? Toast { tone: ToastTone.Danger, title: "", detail: "" }
+    assert t2.tone is ToastTone.Ok && t2.title == "Готово: 4 файла исправлено, 0 ошибок"
+}
+
+// ---------------------------------------------------------------------------
+// Headless UI scenarios (ui.Scene + FakeShell)
+
+test "ready screen renders summary, tabs, virtual rows and MP3 detail with real labels" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    // Summary cards with real numbers and captions
+    assert gt_text(w, summary_id().child("card_mp3").child("caption")) == "Треков проверено"
+    assert gt_text(w, summary_id().child("card_mp3").child("value")) == "11"
+    assert gt_text(w, summary_id().child("card_mp3").child("sub")) == "3 MP3 · 4 FLAC"
+    assert gt_text(w, summary_id().child("card_ok").child("value")) == "3"
+    assert gt_text(w, summary_id().child("card_ok").child("sub")) == "3 с замечаниями"
+    assert gt_text(w, summary_id().child("card_fixable").child("value")) == "4"
+    assert gt_text(w, summary_id().child("card_fixable").child("sub")) == "7 правок в 4 файлах"
+    assert gt_text(w, summary_id().child("card_warn").child("value")) == "3"
+    assert gt_text(w, summary_id().child("card_warn").child("sub")) == "чаще всего — нет года · 1"
+    assert gt_text(w, summary_id().child("card_broken").child("value")) == "4"
+    assert gt_text(w, summary_id().child("card_broken").child("sub")) == "битые и проблемные"
+    // Tabs show counts
+    assert gt_text(w, toolbar_id().child("tabs").child("tab_all")) == "Все (11)"
+    assert gt_text(w, toolbar_id().child("tabs").child("tab_fix")) == "Можно исправить (4)"
+    assert gt_text(w, toolbar_id().child("tabs").child("tab_warn")) == "Предупреждения (3)"
+    assert gt_text(w, toolbar_id().child("tabs").child("tab_broken")) == "Битые (4)"
+    // Virtual list: first rows realized, far rows are not, total node count stays small.
+    assert gt_declared(w, rows_id().index(0u64))
+    assert !gt_declared(w, rows_id().index(10u64)) || w.slab.v.decl.len() < 380u64
+    assert w.slab.v.decl.len() < 380u64
+    assert gt_text(w, rows_id().index(0u64).child("main").child("title")) == "Deletee (Intro)"
+    assert gt_text(w, rows_id().index(0u64).child("status").child("chip").child("label")) == "1 правка"
+    assert gt_text(w, rows_id().index(3u64).child("status").child("chip").child("label")) == "2 правки"
+    // Detail of the selected MP3: format chip, changes, safety note, apply label.
+    assert gt_declared(w, apply_id())
+    assert gt_text(w, apply_id()) == "Применить 7 правок…"
+    assert gt_text(w, detail_content_id().child("path_card").child("path_head").child("version").child("label")) == "MP3 · ID3v2.4"
+    let ch0 = detail_content_id().child("changes").child("change_0")
+    assert gt_text(w, ch0.child("frame_row").child("frame").child("label")) == "TXXX:MusicBrainz Album Id"
+    assert gt_text(w, ch0.child("frame_row").child("hint")) == "ID альбома"
+    assert gt_text(w, ch0.child("before").child("value")) == "6343c3c7-4416-4c90-86f8-71018448eca1"
+    assert gt_text(w, ch0.child("after").child("value")) == "9f64390d-51e0-316b-018d-8a09ff14ce3a"
+    let safety = gt_text(w, safety_text_id())
+    assert std.text.contains(safety, "аудио, обложка (APIC) и тексты (USLT) не меняются")
+    assert std.text.contains(gt_text(w, ui.key("root").child("frame").child("header").child("state_pill").child("label")), "Готово")
+    // Header pill / status labels
+    assert gt_text(w, detail_id().child("detail_head").child("top").child("status_chip").child("label")) == "Можно исправить"
+}
+
+test "FLAC fixable detail: FLAC chip, DATE / MUSICBRAINZ_ALBUMID hints and FLAC safety note" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    // Tab Fixable → visible [0, 2, 3, 10]; click the row for track 3 (Жучий флекс).
+    gt_activate(mut w, mut s, toolbar_id().child("tabs").child("tab_fix"))
+    assert s.tab is Tab.Fixable && s.selected == .Some(0u64)
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, rows_id().index(2u64))
+    assert s.selected == .Some(3u64) && selection_is_flac(s)
+    let _ = gt_step(mut w, s)
+    let dc = detail_content_id()
+    assert gt_text(w, dc.child("path_card").child("path_head").child("version").child("label")) == "FLAC · Vorbis"
+    assert gt_text(w, rows_id().index(2u64).child("main").child("title")) == "Жучий флекс"
+    let ch0 = dc.child("changes").child("change_0")
+    assert gt_text(w, ch0.child("frame_row").child("frame").child("label")) == "DATE"
+    assert gt_text(w, ch0.child("frame_row").child("hint")) == "Год"
+    assert gt_text(w, ch0.child("before").child("value")) == "2026-12-25"
+    assert gt_text(w, ch0.child("after").child("value")) == "2026"
+    let ch1 = dc.child("changes").child("change_1")
+    assert gt_text(w, ch1.child("frame_row").child("frame").child("label")) == "MUSICBRAINZ_ALBUMID"
+    assert gt_text(w, ch1.child("frame_row").child("hint")) == "ID альбома"
+    assert gt_text(w, ch1.child("after").child("value")) == "4329dac5-22c0-f683-c3c7-299521175a42"
+    assert gt_text(w, dc.child("changes").child("changes_head").child("count").child("label")) == "2"
+    let safety = gt_text(w, safety_text_id())
+    assert std.text.contains(safety, "обложка (PICTURE), seek-таблица и остальные комментарии не меняются")
+    // Issue labels for FLAC (date_non_year + mb_id_mismatch)
+    assert std.text.contains(gt_text(w, dc.child("issues").child("issue_0").child("text")), "Год записан не в формате ГГГГ")
+    assert std.text.contains(gt_text(w, dc.child("issues").child("issue_1").child("text")), "MusicBrainz Album Id")
+}
+
+test "lowercase FLAC comment keys are shown as-is with the same hints" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    // Track 10 is below the first viewport of the virtual list; select it through the message path.
+    let _ = update(mut s, Msg.Select { id: 10u64 }, no_cmds())
+    let _ = gt_refresh(mut w, s)
+    assert s.selected == .Some(10u64)
+    let dc = detail_content_id()
+    let ch0 = dc.child("changes").child("change_0")
+    assert gt_text(w, ch0.child("frame_row").child("frame").child("label")) == "date"
+    assert gt_text(w, ch0.child("frame_row").child("hint")) == "Год"
+    let ch1 = dc.child("changes").child("change_1")
+    assert gt_text(w, ch1.child("frame_row").child("frame").child("label")) == "musicbrainz_albumid"
+    assert gt_text(w, ch1.child("frame_row").child("hint")) == "ID альбома"
+    assert gt_text(w, dc.child("path_card").child("path_head").child("version").child("label")) == "FLAC · Vorbis"
+    assert std.text.contains(gt_text(w, safety_text_id()), "PICTURE")
+}
+
+test "error-track states: unreadable / unsupported / no_id3 chips, notes and Russian error labels" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    // Broken tab → [5 unreadable FLAC, 6 unsupported FLAC, 7 unreadable MP3, 8 no_id3 MP3]
+    gt_activate(mut w, mut s, toolbar_id().child("tabs").child("tab_broken"))
+    assert s.visible == [5u64, 6u64, 7u64, 8u64]
+    let _ = gt_step(mut w, s)
+    assert gt_text(w, rows_id().index(0u64).child("status").child("chip").child("label")) == "битый"
+    assert gt_text(w, rows_id().index(1u64).child("status").child("chip").child("label")) == "не MP3"
+    assert gt_text(w, rows_id().index(2u64).child("status").child("chip").child("label")) == "битый"
+    assert gt_text(w, rows_id().index(3u64).child("status").child("chip").child("label")) == "нет ID3"
+    // Row 0: unreadable FLAC
+    let dc = detail_content_id()
+    assert gt_text(w, dc.child("path_card").child("path_head").child("version").child("label")) == "FLAC · не читается"
+    assert gt_text(w, dc.child("state_bad").child("texts").child("title")) == "Файл не читается"
+    assert std.text.contains(gt_text(w, dc.child("state_bad").child("texts").child("hint")), "не FLAC")
+    assert !gt_declared(w, dc.child("changes"))
+    // Row 1: unsupported FLAC
+    gt_activate(mut w, mut s, rows_id().index(1u64))
+    let _ = gt_step(mut w, s)
+    assert s.selected == .Some(6u64)
+    assert gt_text(w, detail_content_id().child("path_card").child("path_head").child("version").child("label")) == "FLAC · не поддерживается"
+    assert gt_text(w, detail_content_id().child("state_skip").child("texts").child("title")) == "Формат не поддерживается"
+    assert std.text.contains(gt_text(w, detail_content_id().child("state_skip").child("texts").child("hint")), "VORBIS_COMMENT")
+    // Row 2: unreadable MP3
+    gt_activate(mut w, mut s, rows_id().index(2u64))
+    let _ = gt_step(mut w, s)
+    assert s.selected == .Some(7u64)
+    assert gt_text(w, detail_content_id().child("path_card").child("path_head").child("version").child("label")) == "MP3 · не читается"
+    assert std.text.contains(gt_text(w, detail_content_id().child("state_bad").child("texts").child("hint")), "Файл пустой (0 байт)")
+    // Untagged rows use the file name as title
+    assert gt_text(w, rows_id().index(2u64).child("main").child("title")) == "1. Yeat - Lil Krazy.mp3"
+    // Row 3: MP3 without ID3
+    gt_activate(mut w, mut s, rows_id().index(3u64))
+    let _ = gt_step(mut w, s)
+    assert s.selected == .Some(8u64)
+    assert gt_text(w, detail_content_id().child("path_card").child("path_head").child("version").child("label")) == "MP3 · нет ID3"
+    assert gt_text(w, detail_content_id().child("state_noid3").child("texts").child("title")) == "Нет ID3v2-тега"
+    // Apply is still enabled for the whole report (4 fixable files, 7 edits).
+    assert gt_text(w, apply_id()) == "Применить 7 правок…"
+}
+
+test "ok track with warnings shows the OK note and warning labels; MP3 ID3v2.3 chip" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    let _ = update(mut s, Msg.Select { id: 9u64 }, no_cmds())
+    let _ = gt_refresh(mut w, s)
+    let dc = detail_content_id()
+    assert gt_text(w, dc.child("state_ok").child("texts").child("title")) == "Файл в порядке"
+    assert std.text.contains(gt_text(w, dc.child("state_ok").child("texts").child("hint")), "есть предупреждения")
+    assert gt_text(w, dc.child("warnings").child("warning_0").child("text")) == "Не указан исполнитель"
+    assert gt_text(w, dc.child("warnings").child("warning_1").child("text")) == "Не указан Album Artist"
+    assert gt_text(w, dc.child("path_card").child("path_head").child("version").child("label")) == "FLAC · Vorbis"
+    // MP3 ID3v2.3 + warnings
+    let _ = update(mut s, Msg.Select { id: 2u64 }, no_cmds())
+    let _ = gt_refresh(mut w, s)
+    assert gt_text(w, detail_content_id().child("path_card").child("path_head").child("version").child("label")) == "MP3 · ID3v2.3"
+    assert gt_text(w, detail_content_id().child("warnings").child("warning_0").child("text")) == "Номер трека в формате n/total — не меняется"
+    // Pure ok track: note title + hint
+    let _ = update(mut s, Msg.Select { id: 1u64 }, no_cmds())
+    let _ = gt_refresh(mut w, s)
+    assert gt_text(w, detail_content_id().child("state_ok").child("texts").child("title")) == "Файл в порядке"
+    assert std.text.contains(gt_text(w, detail_content_id().child("warnings").child("warning_0").child("text")), "Нет года")
+    let _ = update(mut s, Msg.Select { id: 4u64 }, no_cmds())
+    let _ = gt_refresh(mut w, s)
+    assert gt_text(w, detail_content_id().child("state_ok").child("texts").child("hint")) == "Правки тегам не требуются"
+}
+
+test "tab buttons switch the visible counts" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, toolbar_id().child("tabs").child("tab_fix"))
+    assert s.tab is Tab.Fixable && s.visible.len() == 4u64
+    let _ = gt_step(mut w, s)
+
+    gt_activate(mut w, mut s, toolbar_id().child("tabs").child("tab_warn"))
+    assert s.tab is Tab.Warnings && s.visible.len() == 3u64
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, toolbar_id().child("tabs").child("tab_broken"))
+    assert s.tab is Tab.Broken && s.visible.len() == 4u64
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, toolbar_id().child("tabs").child("tab_all"))
+    assert s.tab is Tab.All && s.visible.len() == 11u64
+    // Clicking the accent summary card also switches to the Fixable tab.
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, summary_id().child("card_fixable"))
+    assert s.tab is Tab.Fixable && s.visible.len() == 4u64
+    // Warnings card is clickable too.
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, summary_id().child("card_warn"))
+    assert s.tab is Tab.Warnings && s.visible.len() == 3u64
+}
+
+
+test "search field narrows rows, clear button resets query and keeps the tab" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, toolbar_id().child("tabs").child("tab_fix"))
+    let _ = gt_step(mut w, s)
+    w.input_with(mut s, .Focus { id: search_id() }, draw, update)
+    w.input_with(mut s, .Commit { text: "flac", composed: false }, draw, update)
+    assert s.query == "flac" && s.tab is Tab.Fixable
+    assert s.visible == [3u64, 10u64] && s.selected == .Some(3u64)
+    let _ = gt_step(mut w, s)
+    let dc = detail_content_id()
+    assert gt_text(w, dc.child("path_card").child("path_head").child("version").child("label")) == "FLAC · Vorbis"
+    assert gt_declared(w, toolbar_id().child("clear_query"))
+    gt_activate(mut w, mut s, toolbar_id().child("clear_query"))
+    assert s.query == "" && s.tab is Tab.Fixable && s.visible.len() == 4u64
+    let _ = gt_step(mut w, s)
+    assert !gt_declared(w, toolbar_id().child("clear_query"))
+    // Focus went back to the search field via cmds.focus.
+    assert w.eph.focus == search_id()
+}
+
+test "search without matches shows the empty-results state; reset filters restores the list" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    w.input_with(mut s, .Focus { id: search_id() }, draw, update)
+    w.input_with(mut s, .Commit { text: "zzzz-no-such-track", composed: false }, draw, update)
+    assert s.visible.len() == 0u64 && s.selected is .None
+    let _ = gt_step(mut w, s)
+    assert gt_declared(w, rows_empty_id())
+    assert !gt_declared(w, rows_id().index(0u64))
+    assert gt_declared(w, detail_id().child("detail_empty"))
+    assert !gt_declared(w, apply_id())
+    gt_activate(mut w, mut s, rows_empty_id().child("reset_filters"))
+    assert s.tab is Tab.All && s.query == "" && s.visible.len() == 11u64
+    let _ = gt_refresh(mut w, s)
+    assert gt_declared(w, rows_id().index(0u64))
+    assert gt_declared(w, apply_id())
+}
+
+test "apply flow through the UI: dialog, cancel, confirm indicator, result toast, disabled button" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    // Open the dialog
+    gt_activate(mut w, mut s, apply_id())
+    assert s.dialog is Dialog.Confirm && s.pending is Effect.None
+    let _ = gt_step(mut w, s)
+    assert gt_declared(w, panel_id())
+    assert gt_text(w, panel_id().child("summary").child("row_files").child("value")) == "4"
+    assert gt_text(w, panel_id().child("summary").child("row_changes").child("value")) == "7"
+    assert gt_text(w, panel_id().child("summary").child("row_ok").child("value")) == "3"
+    assert gt_text(w, panel_id().child("summary").child("backup").child("backup_path")) == gt_backup()
+    assert std.text.contains(gt_text(w, panel_id().child("safety").child("safety_text").child("hint")), "APIC")
+    assert std.text.contains(gt_text(w, panel_id().child("safety").child("safety_text").child("hint")), "PICTURE")
+    assert std.text.contains(gt_text(w, panel_id().child("safety").child("safety_text").child("hint")), "seek-таблица")
+    assert gt_text(w, confirm_id()) == "Применить 7 правок"
+    // Cancel
+    gt_activate(mut w, mut s, cancel_id())
+    assert s.dialog is Dialog.Closed && s.counts.fixable == 4u64
+    let _ = gt_step(mut w, s)
+    assert !gt_declared(w, panel_id())
+    // Reopen and confirm: dialog switches to Applying and asks the loop for the Apply effect.
+    gt_activate(mut w, mut s, apply_id())
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, confirm_id())
+    assert s.dialog is Dialog.Applying && s.pending is Effect.Apply
+    let _ = gt_step(mut w, s)
+    assert gt_declared(w, dialog_id()) && gt_declared(w, confirm_id())
+    assert gt_text(w, confirm_id().child("label")) == "Применяю…"
+    // The loop runs fix_root + rescan and calls apply_finished; refresh the scene as the loop does.
+    let fr = gt_fix_report_ok()
+    let ts = gt_after_tracks()
+    let sm: Vec<library_guard.Count> = Vec.new()
+    let rep = gt_report(move ts, move sm)
+    apply_finished(mut s, fr, .Some(move rep), r"C:\backup\next", "")
+    let _ = gt_refresh(mut w, s)
+    assert !gt_declared(w, dialog_id())
+    assert gt_declared(w, toast_card_id())
+    assert gt_text(w, toast_card_id().child("toast_text").child("title")) == "Готово: 4 файла исправлено, 0 ошибок"
+    assert gt_text(w, toast_card_id().child("toast_text").child("detail")) == r"Правок: 7 · резервная копия: C:\backup\2026-12-27_120000"
+    assert gt_text(w, apply_id().child("label")) == "Правок нет — всё в порядке"
+    assert gt_declared(w, ui.key("root").child("frame").child("header").child("state_pill").child("label"))
+    assert gt_text(w, ui.key("root").child("frame").child("header").child("state_pill").child("label")) == "Применено"
+    // Fixed MP3 row now shows the OK chip; FLAC row too.
+    assert gt_text(w, rows_id().index(0u64).child("status").child("chip").child("label")) == "ОК"
+    // Clicking the disabled apply button does nothing.
+    gt_activate(mut w, mut s, apply_id())
+    assert s.dialog is Dialog.Closed && s.pending is Effect.None
+    // Dismiss the toast via its close button.
+    gt_activate(mut w, mut s, toast_card_id().child("toast_close"))
+    assert s.toast is .None
+    let _ = gt_step(mut w, s)
+    assert !gt_declared(w, toast_id())
+}
+
+test "Escape, scrim click and dialog buttons via real pointer events" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, apply_id())
+    assert s.dialog is Dialog.Confirm
+    let _ = gt_step(mut w, s)
+    // Escape cancels.
+    w.input_with(mut s, .Key { key: .Escape }, draw, update)
+    assert s.dialog is Dialog.Closed
+    let _ = gt_step(mut w, s)
+    // Reopen; click the panel background (window center) — must not cancel.
+    gt_activate(mut w, mut s, apply_id())
+    let _ = gt_step(mut w, s)
+    w.input_with(mut s, .Down { x: 590.0, y: 380.0 }, draw, update)
+    w.input_with(mut s, .Up { x: 590.0, y: 380.0 }, draw, update)
+    assert s.dialog is Dialog.Confirm
+    // Pointer click on cancel closes it.
+    let xnode = w.slab.shown.find(cancel_id()) ?? 0u64
+    let xrect = w.slab.shown.presented[xnode]
+    let xx = xrect.x + xrect.w * 0.5
+    let xy = xrect.y + xrect.h * 0.5
+    w.input_with(mut s, .Move { x: xx, y: xy }, draw, update)
+    let _ = gt_step(mut w, s)
+    w.input_with(mut s, .Down { x: xx, y: xy }, draw, update)
+    w.input_with(mut s, .Up { x: xx, y: xy }, draw, update)
+    assert s.dialog is Dialog.Closed
+    // Reopen; pointer click on confirm starts Applying.
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, apply_id())
+    let _ = gt_step(mut w, s)
+    let cnode = w.slab.shown.find(confirm_id()) ?? 0u64
+    let crect = w.slab.shown.presented[cnode]
+    let cx = crect.x + crect.w * 0.5
+    let cy = crect.y + crect.h * 0.5
+    w.input_with(mut s, .Move { x: cx, y: cy }, draw, update)
+    let _ = gt_step(mut w, s)
+    w.input_with(mut s, .Down { x: cx, y: cy }, draw, update)
+    w.input_with(mut s, .Up { x: cx, y: cy }, draw, update)
+    assert s.dialog is Dialog.Applying && s.pending is Effect.Apply
+    // Scrim click at the top-left corner cancels a fresh dialog.
+    let s2 = gt_app()
+    let w2 = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w2, s2)
+    gt_activate(mut w2, mut s2, apply_id())
+    let _ = gt_step(mut w2, s2)
+    w2.input_with(mut s2, .Down { x: 30.0, y: 30.0 }, draw, update)
+    w2.input_with(mut s2, .Up { x: 30.0, y: 30.0 }, draw, update)
+    assert s2.dialog is Dialog.Closed
+}
+
+test "empty state invites to scan; clicking the button shows Scanning and sets pending" {
+    let s = App.new(DEFAULT_PATH)
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    let hero = frame_id().child("empty").child("hero")
+    assert gt_declared(w, hero)
+    assert gt_declared(w, hero.child("empty_scan"))
+    assert gt_text(w, ui.key("root").child("frame").child("header").child("state_pill").child("label")) == "Не просканировано"
+    gt_activate(mut w, mut s, hero.child("empty_scan"))
+    assert s.mode is Mode.Scanning && s.pending is Effect.Scan
+    let _ = gt_refresh(mut w, s)
+    let sc = frame_id().child("scanning")
+    assert gt_declared(w, sc)
+    assert !gt_declared(w, summary_id())
+    assert gt_text(w, sc.child("scan_inner").child("title")) == "Сканирую библиотеку…"
+    assert gt_text(w, scan_id().child("label")) == "Сканирую…"
+    assert gt_text(w, ui.key("root").child("frame").child("header").child("state_pill").child("label")) == "Сканирование…"
+    // The loop finishes the scan and calls scan_done; refresh.
+    let rep = gt_sample()
+    scan_done(mut s, move rep, gt_backup())
+    let _ = gt_refresh(mut w, s)
+    assert gt_declared(w, summary_id())
+    assert gt_text(w, apply_id()) == "Применить 7 правок…"
+    assert gt_text(w, ui.key("root").child("frame").child("header").child("state_pill").child("label")) == "Готово"
+}
+
+test "scan error state shows a readable banner, retry button and focus-path action" {
+    let s = App.new("C:\\nope")
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    gt_activate(mut w, mut s, frame_id().child("empty").child("hero").child("empty_scan"))
+    assert s.mode is Mode.Scanning && s.pending is Effect.Scan
+    scan_failed(mut s, "Папка недоступна: not found: C:\\nope")
+    let _ = gt_refresh(mut w, s)
+    let err = frame_id().child("error").child("error_inner")
+    assert gt_declared(w, err)
+    assert gt_text(w, err.child("title")) == "Не удалось прочитать библиотеку"
+    assert gt_text(w, err.child("error_msg").child("text")) == "Папка недоступна: not found: C:\\nope"
+    assert gt_declared(w, err.child("error_actions").child("error_retry"))
+    assert gt_declared(w, err.child("error_actions").child("fix_path"))
+    assert gt_text(w, ui.key("root").child("frame").child("header").child("state_pill").child("label")) == "Ошибка"
+    // "Изменить путь" focuses the path field; "Повторить сканирование" starts a new scan.
+    gt_activate(mut w, mut s, err.child("error_actions").child("fix_path"))
+    assert w.eph.focus == path_id()
+    gt_activate(mut w, mut s, err.child("error_actions").child("error_retry"))
+    assert s.mode is Mode.Scanning && s.pending is Effect.Scan
+}
+
+test "F5 and Enter start scanning from Ready; Scan is disabled while scanning" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    w.input_with(mut s, .Key { key: .F { n: 5u8 } }, draw, update)
+    assert s.mode is Mode.Scanning && s.pending is Effect.Scan
+    let _ = update(mut s, Msg.SetTab { tab: Tab.All }, no_cmds())
+    let s2 = gt_app()
+    let w2 = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w2, s2)
+    w2.input_with(mut s2, .Key { key: .Enter }, draw, update)
+    assert s2.mode is Mode.Scanning && s2.pending is Effect.Scan
+    // Enter while the confirm dialog is open does not start a scan (guarded by update).
+    let s3 = gt_app()
+    let w3 = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w3, s3)
+    gt_activate(mut w3, mut s3, apply_id())
+    assert s3.dialog is Dialog.Confirm
+    w3.input_with(mut s3, .Key { key: .Enter }, draw, update)
+    assert s3.mode is Mode.Ready && s3.pending is Effect.None
+    let _ = update(mut s, Msg.Noop, no_cmds())
+}
+
+test "wheel on the virtual list scrolls rows and clamps at both ends" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    let rows_node = w.slab.shown.find(rows_id()) ?? 0u64
+    let rect = w.slab.shown.presented[rows_node]
+    let cx = rect.x + rect.w * 0.5
+    let cy = rect.y + rect.h * 0.5
+    w.input_with(mut s, .Wheel { x: cx, y: cy, dy: 140.0 }, draw, update)
+    assert s.scroll_y == 140.0
+    let _ = gt_step(mut w, s)
+    assert !gt_declared(w, rows_id().index(0u64))
+    assert gt_declared(w, rows_id().index(1u64))
+    // Scroll far beyond the end: draw clamps so the last row is realized.
+    let _ = update(mut s, Msg.ListScroll { dy: 1000000.0 }, no_cmds())
+    let _ = gt_refresh(mut w, s)
+    assert gt_declared(w, rows_id().index(10u64))
+    let _ = update(mut s, Msg.ListScroll { dy: -2000000.0 }, no_cmds())
+    assert s.scroll_y == 0.0
+    let _ = gt_refresh(mut w, s)
+    assert gt_declared(w, rows_id().index(0u64))
+}
+
+test "min window size 1140x680 renders the ready screen and dialog" {
+    let s = gt_app()
+    let w = ui.Scene.open<Msg>(128u64, 1140.0, 680.0)
+    let _ = gt_step(mut w, s)
+    assert gt_declared(w, rows_id().index(0u64))
+    assert gt_declared(w, apply_id())
+    assert w.slab.v.decl.len() < 380u64
+    gt_activate(mut w, mut s, apply_id())
+    let _ = gt_step(mut w, s)
+    assert gt_declared(w, panel_id()) && gt_declared(w, confirm_id())
+    assert w.slab.v.decl.len() < 480u64
+    // Long title wraps instead of pushing the change card out of the layout.
+    assert gt_declared(w, detail_content_id().child("changes").child("change_0"))
+}
+
+test "counts, labels and rendering stay consistent on the real fixture folders (MP3 + FLAC)" {
+    provide { std.sys.SystemFs } {
+        let rep_lib_opt: Option<library_guard.ScanReport> = .None
+        let lib_err = ""
+        try {
+            let r = library_guard.scan_root("fixtures/library")?
+            rep_lib_opt = .Some(move r)
+        } catch {
+            std.sys.IoError { kind, path } => { lib_err = "${kind.message()}: ${path}" }
+        }
+        let rep_flac_opt: Option<library_guard.ScanReport> = .None
+        let flac_err = ""
+        try {
+            let r = library_guard.scan_root("fixtures/flac_library")?
+            rep_flac_opt = .Some(move r)
+        } catch {
+            std.sys.IoError { kind, path } => { flac_err = "${kind.message()}: ${path}" }
+        }
+        assert lib_err == "" && flac_err == ""
+        let checked = false
+        match move rep_lib_opt {
+            .Some(rep) => {
+                checked = true
+                let c = count_tracks(rep.tracks, rep.warnings_summary)
+                assert c.total == rep.tracks.len() && c.total == 6u64
+                assert c.ok == rep.ok && c.fixable == rep.fixable
+                assert c.warnings == rep.with_warnings
+                assert c.unreadable == rep.unreadable && c.unsupported == rep.unsupported
+                assert c.readable_mp3 == rep.readable_mp3 && c.readable_flac == rep.readable_flac
+                assert c.ok_mp3 == rep.ok_mp3 && c.fixable_mp3 == rep.fixable_mp3
+                assert c.ok_flac == rep.ok_flac && c.fixable_flac == rep.fixable_flac
+                assert c.broken == c.unreadable + c.unsupported + c.no_id3
+                assert c.total == rep.mp3 + rep.flac
+                // The truncated FLAC in fixtures/library is an unreadable FLAC track.
+                let has_bad_flac = false
+                for i in 0..rep.tracks.len() {
+                    if rep.tracks[i].format == "flac" && rep.tracks[i].status == "unreadable" {
+                        has_bad_flac = true
+                        assert std.text.contains(format_chip(rep.tracks[i]), "FLAC · не читается")
+                    }
+                }
+                assert has_bad_flac
+            }
+            .None => {}
+        }
+        match move rep_flac_opt {
+            .Some(rep) => {
+                assert rep.tracks.len() == rep.flac && rep.flac == 11u64
+                let c = count_tracks(rep.tracks, rep.warnings_summary)
+                assert c.total == 11u64
+                assert c.ok == rep.ok && c.fixable == rep.fixable && c.unreadable == rep.unreadable && c.unsupported == rep.unsupported
+                assert c.warnings == rep.with_warnings
+                assert c.fixable_changes > 0u64
+                assert c.readable_flac == rep.readable_flac && c.fixable_flac == rep.fixable_flac && c.ok_flac == rep.ok_flac
+                assert c.readable_mp3 == 0u64 && c.fixable_mp3 == 0u64
+                // All 11 fixtures are FLAC: format chip is FLAC · Vorbis or an error variant.
+                for i in 0..rep.tracks.len() {
+                    let t = rep.tracks[i]
+                    let chip = format_chip(t)
+                    assert chip == "FLAC · Vorbis" || std.text.contains(chip, "FLAC · не ")
+                    assert t.format == "flac"
+                }
+                // Build a GUI app from the real fixture report and render a FLAC fixable track.
+                let s = App.new("fixtures/flac_library")
+                let copy = rep.clone()
+                scan_done(mut s, move copy, "C:\\backup-fixture")
+                assert s.mode is Mode.Ready
+                if s.counts.fixable > 0u64 {
+                    assert s.selected is .Some(_)
+                    let ix = s.selected ?? 0u64
+                    assert s.tracks[ix].status == "fixable" && s.tracks[ix].format == "flac"
+                    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+                    let _ = gt_step(mut w, s)
+                    assert gt_text(w, detail_content_id().child("path_card").child("path_head").child("version").child("label")) == "FLAC · Vorbis"
+                    assert gt_text(w, apply_id()) == "Применить ${s.counts.fixable_changes} ${changes_word(s.counts.fixable_changes)}…"
+                    assert std.text.contains(gt_text(w, safety_text_id()), "PICTURE")
+                }
+            }
+            .None => {}
+        }
+        assert checked
+    }
+}

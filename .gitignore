@@ -1,0 +1,20 @@
+# Local toolchain (LLVM + Blood), reference clones, temporary work
+.tooling/
+.ref/
+scratch/
+backups/
+library-guard-backups/
+
+# Build artifacts
+*.exe
+*.pdb
+*.obj
+*.lib
+*.dll
+.blood/
+__pycache__/
+*.pyc
+
+# Local environment / secrets
+.env
+.env.*

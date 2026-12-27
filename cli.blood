@@ -1,0 +1,641 @@
+namespace library_guard
+
+// CLI plumbing: argument parsing, read-only scan, transactional fix --apply.
+
+pub struct GuardError {
+    pub msg: str,
+}
+
+pub struct CliOptions {
+    pub cmd: str,
+    pub error: str,
+    pub root: str,
+    pub apply: bool,
+    pub only: Option<str>,
+    pub backup: Option<str>,
+}
+
+pub fn usage_text() -> str {
+    "Usage:\n  library-guard scan <dir>\n  library-guard fix <dir> [--apply] [--only <relpath>] [--backup <dir>]\n  library-guard --help | -h | --version\n\nCommands:\n  scan   Read-only audit of MP3/ID3 tags under <dir>; prints a JSON report.\n  fix    Prints a JSON fix plan (dry-run by default); --apply writes atomically with backup."
+}
+
+fn usage_opts(error: str) -> CliOptions {
+    CliOptions { cmd: "usage", error: error.clone(), root: "", apply: false, only: .None, backup: .None }
+}
+
+pub fn parse_args(args: Vec<str>) -> CliOptions {
+    if args.len() == 0u64 { return usage_opts("missing command") }
+    let first = args[0]
+    if first == "--help" || first == "-h" {
+        return CliOptions { cmd: "help", error: "", root: "", apply: false, only: .None, backup: .None }
+    }
+    if first == "--version" {
+        return CliOptions { cmd: "version", error: "", root: "", apply: false, only: .None, backup: .None }
+    }
+    if first == "scan" {
+        let root = ""
+        let error = ""
+        let positional: u64 = 0u64
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i].clone()
+            if a.starts_with("-") {
+                error = "unknown option for scan: ${a}"
+            } else if positional == 0u64 {
+                root = a.clone()
+                positional = 1u64
+            } else {
+                error = "unexpected argument: ${a}"
+            }
+            i += 1u64
+        }
+        if error.len() == 0u64 && positional == 0u64 { error = "scan requires <dir>" }
+        if error.len() > 0u64 { return usage_opts(error) }
+        return CliOptions { cmd: "scan", error: "", root: root, apply: false, only: .None, backup: .None }
+    }
+    if first == "fix" {
+        let root = ""
+        let error = ""
+        let positional: u64 = 0u64
+        let apply = false
+        let only: Option<str> = .None
+        let backup: Option<str> = .None
+        let i: u64 = 1u64
+        while i < args.len() {
+            let a = args[i].clone()
+            if a == "--apply" {
+                apply = true
+            } else if a == "--only" {
+                if i + 1u64 >= args.len() {
+                    error = "--only requires <relpath>"
+                } else {
+                    i += 1u64
+                    let v = args[i].clone()
+                    if normalize_rel_arg(v).len() == 0u64 {
+                        error = "--only requires <relpath>"
+                    } else {
+                        only = .Some(v)
+                    }
+                }
+            } else if a == "--backup" {
+                if i + 1u64 >= args.len() {
+                    error = "--backup requires <dir>"
+                } else {
+                    i += 1u64
+                    let v = args[i].clone()
+                    if v.len() == 0u64 {
+                        error = "--backup requires <dir>"
+                    } else {
+                        backup = .Some(v)
+                    }
+                }
+            } else if a.starts_with("--") {
+                error = "unknown option for fix: ${a}"
+            } else if positional == 0u64 {
+                root = a.clone()
+                positional = 1u64
+            } else {
+                error = "unexpected argument: ${a}"
+            }
+            i += 1u64
+        }
+        if error.len() == 0u64 && positional == 0u64 { error = "fix requires <dir>" }
+        if error.len() > 0u64 { return usage_opts(error) }
+        return CliOptions { cmd: "fix", error: "", root: root, apply: apply, only: only, backup: backup }
+    }
+    usage_opts("unknown command: ${first}")
+}
+
+fn opt_str(o: Option<str>) -> str {
+    if o is .Some(v) { return v.clone() }
+    ""
+}
+
+fn error_report(path: str, format: str, status: str, error: str) -> TrackReport {
+    TrackReport {
+        path: path.clone(),
+        format: format.clone(),
+        status: status.clone(),
+        error: error.clone(),
+        id3_version: "",
+        artist: "",
+        album_artist: "",
+        album: "",
+        title: "",
+        track: "",
+        disc: "",
+        year: "",
+        mb_album_id: "",
+        issues: Vec.new(),
+        warnings: Vec.new(),
+        changes: Vec.new(),
+    }
+}
+
+fn error_report_version(path: str, format: str, status: str, error: str, version: str) -> TrackReport {
+    let r = error_report(path, format, status, error)
+    r.id3_version = version.clone()
+    r
+}
+
+pub fn report_from_analysis(path: str, move a: Analysis) -> TrackReport {
+    TrackReport {
+        path: path.clone(),
+        format: "mp3",
+        status: a.status,
+        error: a.error,
+        id3_version: a.version,
+        artist: a.artist,
+        album_artist: a.album_artist,
+        album: a.album,
+        title: a.title,
+        track: a.track,
+        disc: a.disc,
+        year: a.year,
+        mb_album_id: a.mb_album_id,
+        issues: a.issues,
+        warnings: a.warnings,
+        changes: a.changes,
+    }
+}
+
+pub fn report_from_flac_analysis(path: str, move a: FlacAnalysis) -> TrackReport {
+    TrackReport {
+        path: path.clone(),
+        format: "flac",
+        status: a.status,
+        error: a.error,
+        id3_version: "",
+        artist: a.artist,
+        album_artist: a.album_artist,
+        album: a.album,
+        title: a.title,
+        track: a.track,
+        disc: a.disc,
+        year: a.year,
+        mb_album_id: a.mb_album_id,
+        issues: a.issues,
+        warnings: a.warnings,
+        changes: a.changes,
+    }
+}
+
+pub fn relative_path(root: str, full: str) -> str {
+    let rb: [u8] = root
+    let fb: [u8] = full
+    let mut_end: u64 = root.len()
+    while mut_end > 1u64 && (rb[mut_end - 1u64] == 47u8 || rb[mut_end - 1u64] == 92u8) {
+        mut_end -= 1u64
+    }
+    let root_trim = std.text.from_utf8_lossy(rb[0..mut_end])
+    let ends_sep: bool = root_trim.len() > 0u64 && (root_trim.byte(root_trim.len() - 1u64) == 47u8 || root_trim.byte(root_trim.len() - 1u64) == 92u8)
+    let is_under = full.starts_with(root_trim) && (ends_sep || full.len() == root_trim.len() || (root_trim.len() < full.len() && (fb[root_trim.len()] == 47u8 || fb[root_trim.len()] == 92u8)))
+    let raw = if is_under {
+        let start: u64 = if ends_sep {
+            root_trim.len()
+        } else if full.len() > root_trim.len() {
+            root_trim.len() + 1u64
+        } else {
+            root_trim.len()
+        }
+        std.text.from_utf8_lossy(fb[start..fb.len()])
+    } else {
+        full.clone()
+    }
+    std.text.replace(raw, "\\", "/")
+}
+
+pub fn join_rel_host(base: str, rel: str) -> str {
+    let flavor = std.path.host_flavor()
+    let out = base.clone()
+    let segs = rel.split("/")
+    for i in 0..segs.len() {
+        if segs[i].len() > 0u64 {
+            out = std.path.join_in(flavor, out, segs[i])
+        }
+    }
+    out
+}
+
+pub fn join_rel_parent_host(base: str, rel: str) -> str {
+    let flavor = std.path.host_flavor()
+    let out = base.clone()
+    let segs = rel.split("/")
+    let n: u64 = segs.len()
+    if n <= 1u64 { return out }
+    for i in 0..n - 1u64 {
+        if segs[i].len() > 0u64 {
+            out = std.path.join_in(flavor, out, segs[i])
+        }
+    }
+    out
+}
+
+fn bump_warning(mut counts: Vec<Count>, code: str) {
+    for i in 0..counts.len() {
+        if counts[i].code == code {
+            counts[i].count = counts[i].count + 1u64
+            return
+        }
+    }
+    counts.push(Count { code: code.clone(), count: 1u64 })
+}
+
+fn is_other_audio(ext: str) -> bool {
+    ext == "ogg" || ext == "opus" || ext == "wav" || ext == "aac" || ext == "wma" || ext == "m4b" || ext == "aiff" || ext == "aif" || ext == "ape" || ext == "wv" || ext == "alac" || ext == "mp4" || ext == "mka" || ext == "ac3" || ext == "dts" || ext == "mid" || ext == "midi" || ext == "amr" || ext == "au" || ext == "caf" || ext == "dsf" || ext == "dff" || ext == "tta"
+}
+
+fn inspect_one(path: str, rel: str, name: str) -> TrackReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let st = std.sys.Fs.stat(path)?
+    if !(st.kind is std.sys.FileKind.File) {
+        return error_report(rel, "mp3", "unreadable", "not a regular file")
+    }
+    let fd = std.sys.Fs.open(path, std.sys.OpenHow.Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let size = std.sys.Fs.size(fd)?
+    if size == 0u64 { return error_report(rel, "mp3", "unreadable", "empty file") }
+    let hlen: u64 = if size < 10u64 { size } else { 10u64 }
+    let h = std.sys.Fs.read_exact_at(fd, 0u64, hlen)?
+    let hi = check_header(h.view_of(), size)
+    if hi.status != "ok" {
+        return error_report_version(rel, "mp3", hi.status, hi.error, hi.version)
+    }
+    let body: Vec<u8> = if hi.tag_size == 0u64 { Vec.new() } else { std.sys.Fs.read_exact_at(fd, 10u64, hi.tag_size)? }
+    let bp = parse_body(hi.major, body.view_of())
+    if !bp.ok {
+        return error_report_version(rel, "mp3", "unreadable", bp.error, hi.version)
+    }
+    let an = analyze_tag(hi.major, bp.frames, name)
+    report_from_analysis(rel, an)
+}
+
+pub fn scan_root(root: str) -> ScanReport needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries = std.fs_ops.walk_dir(root)?
+    let files_scanned: u64 = 0u64
+    let mp3: u64 = 0u64
+    let flac: u64 = 0u64
+    let m4a: u64 = 0u64
+    let other_audio: u64 = 0u64
+    let tracks: Vec<TrackReport> = Vec.new()
+    for i in 0..entries.len() {
+        if entries[i].is_dir { continue }
+        files_scanned += 1u64
+        let full = entries[i].path.clone()
+        let name = base_name(full)
+        let ext = file_extension_lower(name)
+        if ext == "mp3" {
+            mp3 += 1u64
+            let rel = relative_path(root, full)
+            let rep = try {
+                inspect_one(full, rel, name)?
+            } catch {
+                std.sys.IoError { kind, path } => error_report(rel, "mp3", "unreadable", "io: ${kind.message()}: ${path}")
+            }
+            tracks.push(rep)
+        } else if ext == "flac" {
+            flac += 1u64
+            let rel = relative_path(root, full)
+            let rep = try {
+                let an = inspect_flac(full, name)?
+                report_from_flac_analysis(rel, an)
+            } catch {
+                std.sys.IoError { kind, path } => error_report(rel, "flac", "unreadable", "io: ${kind.message()}: ${path}")
+            }
+            tracks.push(rep)
+        } else if ext == "m4a" {
+            m4a += 1u64
+        } else if is_other_audio(ext) {
+            other_audio += 1u64
+        }
+    }
+    tracks.sort_by(|a: TrackReport, b: TrackReport| -> Ordering { std.text.cmp(a.path, b.path) })
+    let readable_mp3: u64 = 0u64
+    let readable_flac: u64 = 0u64
+    let ok_mp3: u64 = 0u64
+    let fixable_mp3: u64 = 0u64
+    let ok_flac: u64 = 0u64
+    let fixable_flac: u64 = 0u64
+    let unreadable: u64 = 0u64
+    let unsupported: u64 = 0u64
+    let ok_count: u64 = 0u64
+    let fixable: u64 = 0u64
+    let with_warnings: u64 = 0u64
+    let summary: Vec<Count> = Vec.new()
+    for i in 0..tracks.len() {
+        let st = tracks[i].status.clone()
+        let fmt = tracks[i].format.clone()
+        if fmt == "flac" {
+            if st == "ok" {
+                ok_count += 1u64
+                ok_flac += 1u64
+                readable_flac += 1u64
+            } else if st == "fixable" {
+                fixable += 1u64
+                fixable_flac += 1u64
+                readable_flac += 1u64
+            } else if st == "unreadable" {
+                unreadable += 1u64
+            } else if st == "unsupported" {
+                unsupported += 1u64
+            }
+        } else {
+            if st == "ok" {
+                ok_count += 1u64
+                ok_mp3 += 1u64
+                readable_mp3 += 1u64
+            } else if st == "fixable" {
+                fixable += 1u64
+                fixable_mp3 += 1u64
+                readable_mp3 += 1u64
+            } else if st == "unreadable" {
+                unreadable += 1u64
+            } else if st == "unsupported" {
+                unsupported += 1u64
+            }
+        }
+        if tracks[i].warnings.len() > 0u64 {
+            with_warnings += 1u64
+            for k in 0..tracks[i].warnings.len() {
+                bump_warning(mut summary, tracks[i].warnings[k])
+            }
+        }
+    }
+    summary.sort_by(|a: Count, b: Count| -> Ordering { std.text.cmp(a.code, b.code) })
+    let audio: u64 = mp3 + flac + m4a + other_audio
+    ScanReport {
+        root: root.clone(),
+        files_scanned: files_scanned,
+        audio: audio,
+        mp3: mp3,
+        flac: flac,
+        m4a: m4a,
+        other_audio: other_audio,
+        readable_mp3: readable_mp3,
+        readable_flac: readable_flac,
+        ok_mp3: ok_mp3,
+        fixable_mp3: fixable_mp3,
+        ok_flac: ok_flac,
+        fixable_flac: fixable_flac,
+        unreadable: unreadable,
+        unsupported: unsupported,
+        ok: ok_count,
+        fixable: fixable,
+        with_warnings: with_warnings,
+        warnings_summary: summary,
+        tracks: tracks,
+    }
+}
+
+struct ReadOutcome {
+    ok: bool,
+    error: str,
+    bytes: Vec<u8>,
+}
+
+struct LenOutcome {
+    ok: bool,
+    error: str,
+    len: u64,
+}
+
+fn fs_read_safe(p: str) -> ReadOutcome needs { std.sys.Fs } {
+    try {
+        let b = std.sys.Fs.read(p)?
+        ReadOutcome { ok: true, error: "", bytes: b }
+    } catch {
+        std.sys.IoError { kind, path } => ReadOutcome { ok: false, error: "io: ${kind.message()}: ${path}", bytes: [] }
+    }
+}
+
+fn fs_write_safe(p: str, bytes: Vec<u8>) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.write(p, bytes)?
+        ""
+    } catch {
+        std.sys.IoError { kind, path } => "io: ${kind.message()}: ${path}"
+    }
+}
+
+fn fs_make_dir_safe(p: str) -> str needs { std.sys.Fs } {
+    try {
+        std.sys.Fs.make_dir_all(p)?
+        ""
+    } catch {
+        std.sys.IoError { kind, path } => "io: ${kind.message()}: ${path}"
+    }
+}
+
+fn fs_stat_len_safe(p: str) -> LenOutcome needs { std.sys.Fs } {
+    try {
+        let st = std.sys.Fs.stat(p)?
+        LenOutcome { ok: true, error: "", len: st.len }
+    } catch {
+        std.sys.IoError { kind, path } => LenOutcome { ok: false, error: "io: ${kind.message()}: ${path}", len: 0u64 }
+    }
+}
+
+fn normalize_rel_arg(s: str) -> str {
+    let t = std.text.replace(s, "\\", "/")
+    if t.starts_with("./") {
+        return t[2..].clone()
+    }
+    t
+}
+
+fn apply_one(root: str, tr: TrackReport, backup_dir: str) -> FixResult needs { std.sys.Fs } {
+    let rel = tr.path.clone()
+    let full = join_rel_host(root, rel)
+    let name = base_name(rel)
+    let rr = fs_read_safe(full)
+    if !rr.ok {
+        return FixResult { path: rel, status: "failed", error: "read: ${rr.error}", changes: Vec.new() }
+    }
+    let br = if tr.format == "flac" {
+        build_new_flac_file(rr.bytes, name)
+    } else {
+        build_new_file(rr.bytes, name)
+    }
+    if !br.ok {
+        return FixResult { path: rel, status: "failed", error: "build: ${br.error}", changes: Vec.new() }
+    }
+    if !br.changed {
+        return FixResult { path: rel, status: "unchanged", error: "", changes: Vec.new() }
+    }
+    // A read-only target must stay untouched: Fs.write would clear FILE_ATTRIBUTE_READONLY.
+    let wcheck = try {
+        let pfd = std.sys.Fs.open(full, std.sys.OpenHow.WriteOnly)?
+        std.sys.Fs.close_quiet(move pfd)
+        ""
+    } catch {
+        std.sys.IoError { kind, path } => "${kind.message()}: ${path}",
+    }
+    if wcheck.len() > 0u64 {
+        return FixResult { path: rel, status: "failed", error: "target not writable: ${wcheck}", changes: Vec.new() }
+    }
+    let bdest = join_rel_host(backup_dir, rel)
+    let bparent = join_rel_parent_host(backup_dir, rel)
+    let derr = fs_make_dir_safe(bparent)
+    if derr.len() > 0u64 {
+        return FixResult { path: rel, status: "failed", error: "backup mkdir: ${derr}", changes: Vec.new() }
+    }
+    let bw = fs_write_safe(bdest, rr.bytes)
+    if bw.len() > 0u64 {
+        return FixResult { path: rel, status: "failed", error: "backup write: ${bw}", changes: Vec.new() }
+    }
+    let ls = fs_stat_len_safe(bdest)
+    if !ls.ok || ls.len != rr.bytes.len() {
+        return FixResult { path: rel, status: "failed", error: "backup verify failed: ${ls.error}", changes: Vec.new() }
+    }
+    let ferr = fs_write_safe(full, br.bytes)
+    if ferr.len() > 0u64 {
+        return FixResult { path: rel, status: "failed", error: "write: ${ferr}", changes: Vec.new() }
+    }
+    let pr = fs_read_safe(full)
+    let verr = if !pr.ok {
+        "readback: ${pr.error}"
+    } else if tr.format == "flac" {
+        verify_new_flac(rr.bytes.view_of(), pr.bytes.view_of(), name)
+    } else {
+        verify_new_file(rr.bytes.view_of(), pr.bytes.view_of(), name)
+    }
+    if verr.len() > 0u64 {
+        let rerr = fs_write_safe(full, rr.bytes)
+        if rerr.len() == 0u64 {
+            return FixResult { path: rel, status: "failed", error: "post-write verify failed: ${verr}; original restored", changes: Vec.new() }
+        }
+        return FixResult { path: rel, status: "failed", error: "post-write verify failed: ${verr}; restore failed: ${rerr}", changes: Vec.new() }
+    }
+    FixResult { path: rel, status: "changed", error: "", changes: tr.changes.clone() }
+}
+
+/// Default backup directory for `fix --apply`: `<parent of library>/library-guard-backups/<clock stamp>`,
+/// with a `-N` suffix if that directory already exists. Shared by the CLI and the GUI preview.
+pub fn default_backup_dir(root: str) -> str needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError } {
+    let root_abs = std.sys.Fs.resolve(root)?
+    let flavor = std.path.host_flavor()
+    let parent = try {
+        std.path.parent_in(flavor, root_abs)?
+    } catch {
+        std.NotFound { .. } => root_abs.clone()
+    }
+    let base = std.path.join_in(flavor, parent, "library-guard-backups")
+    let stamp = "${std.sys.Clock.now()}"
+    let unique = std.path.join_in(flavor, base, stamp)
+    let n: u64 = 1u64
+    while std.sys.Fs.exists(unique)? {
+        unique = std.path.join_in(flavor, base, "${stamp}-${n}")
+        n += 1u64
+    }
+    unique
+}
+
+pub fn fix_root(root: str, apply: bool, only: str, backup_arg: str) -> FixReport needs { std.sys.Fs, std.sys.Clock } fails { std.sys.IoError, GuardError } {
+    let scan = scan_root(root)?
+    let all_tracks = scan.tracks
+    let only_norm = normalize_rel_arg(only)
+    let selected: Vec<TrackReport> = Vec.new()
+    let matched: u64 = 0u64
+    for i in 0..all_tracks.len() {
+        if only_norm.len() == 0u64 {
+            selected.push(all_tracks[i].clone())
+        } else if std.text.eq_ignore_ascii_case(all_tracks[i].path, only_norm) {
+            matched += 1u64
+            selected.push(all_tracks[i].clone())
+        }
+    }
+    if only_norm.len() > 0u64 && matched == 0u64 {
+        fail GuardError { msg: "fix: --only path not found in library: ${only}" }
+    }
+    let backup_dir = ""
+    if apply {
+        if backup_arg.len() > 0u64 {
+            backup_dir = backup_arg.clone()
+        } else {
+            backup_dir = default_backup_dir(root)?
+        }
+        let flavor2 = std.path.host_flavor()
+        let root_abs2 = std.sys.Fs.resolve(root)?
+        let backup_abs = std.sys.Fs.resolve(backup_dir)?
+        if std.text.lower(backup_abs) == std.text.lower(root_abs2) || std.path.is_under_in(flavor2, backup_abs, root_abs2) {
+            fail GuardError { msg: "fix: backup directory must be outside the library: ${backup_dir}" }
+        }
+    }
+    let results: Vec<FixResult> = Vec.new()
+    let changed: Vec<TrackReport> = Vec.new()
+    let failed_count: u64 = 0u64
+    for i in 0..selected.len() {
+        let tr = selected[i].clone()
+        if tr.status == "fixable" {
+            if apply {
+                let fr = apply_one(root, tr, backup_dir)
+                if fr.status == "changed" {
+                    changed.push(tr.clone())
+                }
+                if fr.status == "failed" {
+                    failed_count += 1u64
+                }
+                results.push(fr)
+            } else {
+                changed.push(tr.clone())
+                results.push(FixResult { path: tr.path.clone(), status: "skipped", error: "", changes: tr.changes.clone() })
+            }
+        } else if tr.status == "ok" {
+            results.push(FixResult { path: tr.path.clone(), status: "unchanged", error: "", changes: Vec.new() })
+        } else {
+            results.push(FixResult { path: tr.path, status: "skipped", error: tr.error.clone(), changes: Vec.new() })
+        }
+    }
+    FixReport {
+        root: root.clone(),
+        apply: apply,
+        backup_dir: backup_dir,
+        changed_count: changed.len(),
+        failed_count: failed_count,
+        changed: changed,
+        results: results,
+    }
+}
+
+fn run_cli(args: Vec<str>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.sys.IoError, GuardError } {
+    let opts = parse_args(args)
+    if opts.cmd == "usage" {
+        std.sys.Stdio.eprintln("error: ${opts.error}")
+        std.sys.Stdio.eprintln(usage_text())
+        return 2u8
+    }
+    if opts.cmd == "help" {
+        std.sys.Stdio.write_out("${usage_text()}\n")?
+        return 0u8
+    }
+    if opts.cmd == "version" {
+        std.sys.Stdio.write_out("library-guard 0.1.0\n")?
+        return 0u8
+    }
+    if opts.cmd == "scan" {
+        let rep = scan_root(opts.root)?
+        std.sys.Stdio.write_out("${std.json.encode_pretty(rep)}\n")?
+        return 0u8
+    }
+    let only_s = opt_str(opts.only)
+    let backup_s = opt_str(opts.backup)
+    let rep = fix_root(opts.root, opts.apply, only_s, backup_s)?
+    std.sys.Stdio.write_out("${std.json.encode_pretty(rep)}\n")?
+    if rep.failed_count > 0u64 { return 1u8 }
+    0u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    try {
+        let args = std.os.args()
+        run_cli(args)?
+    } catch {
+        std.sys.IoError { kind, path } => {
+            std.sys.Stdio.eprintln("library-guard: io: ${kind.message()}: ${path}")
+            1u8
+        },
+        GuardError { msg } => {
+            std.sys.Stdio.eprintln(msg)
+            1u8
+        },
+    }
+}

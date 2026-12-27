@@ -1,0 +1,342 @@
+/// GUI state, messages and pure update logic for library-guard.
+/// `update` never touches the filesystem: starting a scan or an apply only sets `pending`,
+/// which the window loop in `gui_main.blood` executes between presented frames.
+namespace library_guard.gui
+
+@derive(Copy, Eq) pub enum Mode { Empty, Scanning, Ready, Error }
+@derive(Copy, Eq) pub enum Dialog { Closed, Confirm, Applying }
+@derive(Copy, Eq) pub enum ToastTone { Ok, Danger }
+/// Blocking core call requested by `update` and executed by the window loop after the indicator frame.
+@derive(Copy, Eq) pub enum Effect { None, Scan, Apply }
+
+pub struct Toast {
+    pub tone: ToastTone
+    pub title: str
+    pub detail: str
+}
+
+pub struct App {
+    pub mode: Mode = Mode.Empty
+    pub path: str = ""
+    pub tracks: Vec<library_guard.TrackReport> = []
+    pub warnings_summary: Vec<library_guard.Count> = []
+    pub counts: GuiCounts = GuiCounts {}
+    pub visible: Vec<u64> = []
+    pub tab: Tab = Tab.All
+    pub query: str = ""
+    /// Index into `tracks` (core reports are sorted by path, indices are stable per scan).
+    pub selected: Option<u64> = .None
+    pub scroll_y: f32 = 0.0
+    pub dialog: Dialog = Dialog.Closed
+    pub toast: Option<Toast> = .None
+    pub pending: Effect = Effect.None
+    /// Real default backup dir from `library_guard.default_backup_dir`, shown in the dialog and passed to `fix_root`.
+    pub backup_dir: str = ""
+    pub error_msg: str = ""
+    pub applied_once: bool = false
+}
+
+/// Fixed row height of the virtual track list, in points.
+pub const ROW_H: f32 = 56.0
+
+pub enum Msg {
+    Scan
+    FocusPath
+    PathChanged { value: str }
+    Select { id: u64 }
+    SetTab { tab: Tab }
+    QueryChanged { value: str }
+    ClearQuery
+    ResetFilters
+    ListScroll { dy: f32 }
+    OpenConfirm
+    CancelDialog
+    ConfirmApply
+    DismissToast
+    /// Swallows clicks on the dialog panel background so they do not reach the scrim.
+    Noop
+}
+
+// ---------------------------------------------------------------------------
+// Constructors
+
+pub fn App.new(path: str) -> App {
+    App {
+        mode: Mode.Empty
+        path: path.clone()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Derived state helpers
+
+/// Recomputes counts and the visible index list after tracks/tab/query changed.
+/// Keeps the selected track when it is still visible, otherwise selects the first visible row.
+pub fn recompute(mut s: App) {
+    s.counts = count_tracks(s.tracks, s.warnings_summary)
+    s.visible = visible_tracks(s.tracks, s.tab, s.query)
+    let found = false
+    if s.selected is .Some(id) {
+        for ix in s.visible {
+            if ix == id { found = true }
+        }
+    }
+    if !found {
+        if s.visible.len() > 0u64 {
+            s.selected = .Some(s.visible[0u64])
+        } else {
+            s.selected = .None
+        }
+    }
+}
+
+/// Selected track index, or `.None` when nothing is selected or the report changed.
+pub fn selected_index(s: App) -> Option<u64> {
+    if s.selected is .Some(id) {
+        if id < s.tracks.len() { return .Some(id) }
+    }
+    .None
+}
+
+/// Position of the selected track inside `visible` (for tests and scrolling).
+pub fn selected_visible_pos(s: App) -> Option<u64> {
+    if s.selected is .Some(id) {
+        for pos in 0..s.visible.len() {
+            if s.visible[pos] == id { return .Some(pos) }
+        }
+    }
+    .None
+}
+
+/// Clamped scroll offset in points for a list viewport of `list_h` points.
+pub fn clamped_scroll(s: App, list_h: f32) -> f32 {
+    let total = s.visible.len().to_f32() * ROW_H
+    let max_y = total - list_h
+    let limit = if max_y < 0.0 { 0.0 } else { max_y }
+    if s.scroll_y > limit { limit } else if s.scroll_y < 0.0 { 0.0 } else { s.scroll_y }
+}
+
+pub fn apply_enabled(s: App) -> bool {
+    s.mode is Mode.Ready && s.dialog is Dialog.Closed && s.counts.fixable_changes > 0u64
+}
+
+pub fn apply_button_label(s: App) -> str {
+    if s.mode is Mode.Ready && s.counts.fixable_changes > 0u64 {
+        return "Применить ${s.counts.fixable_changes} ${changes_word(s.counts.fixable_changes)}…"
+    }
+    "Правок нет — всё в порядке"
+}
+
+pub fn confirm_label(s: App) -> str {
+    if s.dialog is Dialog.Applying { return "Применяю…" }
+    "Применить ${s.counts.fixable_changes} ${changes_word(s.counts.fixable_changes)}"
+}
+
+/// True when the selected track is MP3 (safety note wording); FLAC otherwise.
+pub fn selection_is_flac(s: App) -> bool {
+    if selected_index(s) is .Some(ix) { return s.tracks[ix].format == "flac" }
+    false
+}
+
+// ---------------------------------------------------------------------------
+// Effect completion transitions (called by the window loop with real core results)
+
+fn load_report(mut s: App, move rep: library_guard.ScanReport) {
+    s.tracks = rep.tracks
+    s.warnings_summary = rep.warnings_summary
+    s.counts = count_tracks(s.tracks, s.warnings_summary)
+    s.visible = visible_tracks(s.tracks, s.tab, s.query)
+}
+
+/// Scan succeeded: install the report, recompute counters/list, auto-select the first fixable track
+/// (and scroll to it) on a fresh scan, or keep the current selection across a post-apply rescan.
+pub fn scan_done(mut s: App, move rep: library_guard.ScanReport, backup_dir: str) {
+    load_report(mut s, move rep)
+    s.mode = Mode.Ready
+    s.pending = Effect.None
+    s.error_msg = ""
+    s.backup_dir = backup_dir.clone()
+    let pick_fixable = s.selected is .None
+    if pick_fixable {
+        let found: Option<u64> = .None
+        let pos: u64 = 0u64
+        while pos < s.visible.len() {
+            let ix = s.visible[pos]
+            if s.tracks[ix].status == "fixable" {
+                found = .Some(ix)
+                break
+            }
+            pos += 1u64
+        }
+        if found is .Some(id) {
+            s.selected = .Some(id)
+            if selected_visible_pos(s) is .Some(sel_pos) {
+                s.scroll_y = sel_pos.to_f32() * ROW_H
+            }
+        }
+    }
+    recompute(mut s)
+}
+
+/// Scan failed (missing folder, permissions, I/O): show the error state and drop stale rows.
+pub fn scan_failed(mut s: App, message: str) {
+    s.mode = Mode.Error
+    s.error_msg = message.clone()
+    s.pending = Effect.None
+    s.dialog = Dialog.Closed
+    s.tracks.clear()
+    s.warnings_summary.clear()
+    s.counts = GuiCounts {}
+    s.visible.clear()
+    s.selected = .None
+    s.scroll_y = 0.0
+    s.backup_dir = ""
+}
+
+/// `fix_root` threw before returning a FixReport (guard or I/O error): nothing was applied.
+pub fn apply_failed(mut s: App, message: str) {
+    s.dialog = Dialog.Closed
+    s.pending = Effect.None
+    s.toast = .Some(Toast {
+        tone: ToastTone.Danger
+        title: "Не удалось применить правки"
+        detail: message.clone()
+    })
+}
+
+/// `fix_root` returned: build the result toast from the real FixReport and install the rescan
+/// report (if the follow-up scan worked). With `failed_count > 0` the first failed result is shown.
+pub fn apply_finished(mut s: App, fr: library_guard.FixReport, move rep: Option<library_guard.ScanReport>, backup_preview: str, rescan_error: str) {
+    s.dialog = Dialog.Closed
+    s.pending = Effect.None
+    if fr.changed_count > 0u64 { s.applied_once = true }
+    let applied_changes: u64 = 0u64
+    for i in 0..fr.changed.len() { applied_changes += fr.changed[i].changes.len() }
+    let first_err = ""
+    for i in 0..fr.results.len() {
+        if fr.results[i].status == "failed" && first_err.len() == 0u64 {
+            first_err = "${fr.results[i].path}: ${fr.results[i].error}"
+        }
+    }
+    let has_report = false
+    match move rep {
+        .Some(r) => {
+            load_report(mut s, move r)
+            s.mode = Mode.Ready
+            s.error_msg = ""
+            s.backup_dir = backup_preview.clone()
+            has_report = true
+        }
+        .None => {
+            // The fixes were written, but the refresher scan failed: never show stale rows as if nothing changed.
+            s.mode = Mode.Error
+            s.error_msg = "Правки записаны, но повторный скан не удался: ${rescan_error}"
+            s.tracks.clear()
+            s.warnings_summary.clear()
+            s.counts = GuiCounts {}
+            s.visible.clear()
+            s.selected = .None
+            s.backup_dir = ""
+        }
+    }
+    if has_report {
+        // If the Fixable tab became empty after a successful apply, show the updated full list.
+        if s.tab is Tab.Fixable && s.counts.fixable == 0u64 { s.tab = Tab.All }
+        recompute(mut s)
+    }
+    let title = "Готово: ${fr.changed_count} ${files_word(fr.changed_count)} исправлено, ${fr.failed_count} ${errors_word(fr.failed_count)}"
+    let detail = if fr.failed_count == 0u64 {
+        if fr.changed_count == 0u64 {
+            "Изменений не потребовалось"
+        } else {
+            "Правок: ${applied_changes} · резервная копия: ${fr.backup_dir}"
+        }
+    } else if fr.backup_dir.len() > 0u64 {
+        "${first_err} · резервная копия: ${fr.backup_dir}"
+    } else {
+        first_err.clone()
+    }
+    let tone = if fr.failed_count == 0u64 { ToastTone.Ok } else { ToastTone.Danger }
+    s.toast = .Some(Toast { tone: tone, title: title, detail: detail })
+}
+
+// ---------------------------------------------------------------------------
+// Update
+
+pub fn update(mut s: App, move msg: Msg, move cmds: ui.Cmds<Msg>) -> ui.Cmds<Msg> {
+    match msg {
+        .Scan => {
+            if s.dialog is Dialog.Closed {
+                s.mode = Mode.Scanning
+                s.pending = Effect.Scan
+                s.error_msg = ""
+                s.toast = .None
+                s.dialog = Dialog.Closed
+                s.applied_once = false
+                s.backup_dir = ""
+                s.tab = Tab.All
+                s.query = ""
+                s.selected = .None
+                s.scroll_y = 0.0
+            }
+        }
+        .FocusPath => {
+            cmds.focus(ui.key("root").child("frame").child("source").child("path"))
+        }
+        .PathChanged { value } => { s.path = value.clone() }
+        .Select { id } => {
+            if s.selected != .Some(id) && id < s.tracks.len() {
+                s.selected = .Some(id)
+            }
+        }
+        .SetTab { tab } => {
+            if s.tab != tab {
+                s.tab = tab
+                s.scroll_y = 0.0
+                recompute(mut s)
+            }
+        }
+        .QueryChanged { value } => {
+            if s.query != value {
+                s.query = value.clone()
+                s.scroll_y = 0.0
+                recompute(mut s)
+            }
+        }
+        .ClearQuery => {
+            if s.query.len() > 0u64 {
+                s.query = ""
+                s.scroll_y = 0.0
+                recompute(mut s)
+                cmds.focus(ui.key("root").child("frame").child("main").child("list_panel").child("toolbar").child("search"))
+            }
+        }
+        .ResetFilters => {
+            s.tab = Tab.All
+            s.query = ""
+            s.scroll_y = 0.0
+            recompute(mut s)
+        }
+        .ListScroll { dy } => {
+            let next = s.scroll_y + dy
+            s.scroll_y = if next < 0.0 { 0.0 } else { next }
+        }
+        .OpenConfirm => {
+            if s.dialog is Dialog.Closed && apply_enabled(s) {
+                s.dialog = Dialog.Confirm
+            }
+        }
+        .CancelDialog => {
+            if s.dialog is Dialog.Confirm { s.dialog = Dialog.Closed }
+        }
+        .ConfirmApply => {
+            if s.dialog is Dialog.Confirm {
+                s.dialog = Dialog.Applying
+                s.pending = Effect.Apply
+            }
+        }
+        .DismissToast => { s.toast = .None }
+        .Noop => {}
+    }
+    move cmds
+}

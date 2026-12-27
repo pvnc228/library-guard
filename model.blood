@@ -1,0 +1,77 @@
+namespace library_guard
+
+@derive(std.Json, std.Show)
+pub struct Change {
+    pub frame: str,
+    pub before: str,
+    pub after: str,
+}
+
+@derive(std.Json, std.Show)
+pub struct Count {
+    pub code: str,
+    pub count: u64,
+}
+
+@derive(std.Json, std.Show)
+pub struct TrackReport {
+    pub path: str,
+    pub format: str,
+    pub status: str,
+    pub error: str,
+    pub id3_version: str,
+    pub artist: str,
+    pub album_artist: str,
+    pub album: str,
+    pub title: str,
+    pub track: str,
+    pub disc: str,
+    pub year: str,
+    pub mb_album_id: str,
+    pub issues: Vec<str>,
+    pub warnings: Vec<str>,
+    pub changes: Vec<Change>,
+}
+
+@derive(std.Json, std.Show)
+pub struct ScanReport {
+    pub root: str,
+    pub files_scanned: u64,
+    pub audio: u64,
+    pub mp3: u64,
+    pub flac: u64,
+    pub m4a: u64,
+    pub other_audio: u64,
+    pub readable_mp3: u64,
+    pub readable_flac: u64,
+    pub ok_mp3: u64,
+    pub fixable_mp3: u64,
+    pub ok_flac: u64,
+    pub fixable_flac: u64,
+    pub unreadable: u64,
+    pub unsupported: u64,
+    pub ok: u64,
+    pub fixable: u64,
+    pub with_warnings: u64,
+    pub warnings_summary: Vec<Count>,
+    pub tracks: Vec<TrackReport>,
+}
+
+@derive(std.Json, std.Show)
+pub struct FixResult {
+    pub path: str,
+    pub status: str,
+    pub error: str,
+    pub changes: Vec<Change>,
+}
+
+@derive(std.Json, std.Show)
+pub struct FixReport {
+    pub root: str,
+    pub apply: bool,
+    pub backup_dir: str,
+    pub changed: Vec<TrackReport>,
+    pub changed_count: u64,
+    pub failed_count: u64,
+    pub results: Vec<FixResult>,
+}

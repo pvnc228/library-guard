@@ -1,0 +1,625 @@
+﻿namespace library_guard
+
+fn ct_audio() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    let f: u64 = 0u64
+    while f < 3u64 {
+        b.push_byte(0xFFu8)
+        b.push_byte(0xFBu8)
+        b.push_byte(0x90u8)
+        b.push_byte(0x00u8)
+        let k: u64 = 4u64
+        while k < 417u64 {
+            b.push_byte(0u8)
+            k += 1u64
+        }
+        f += 1u64
+    }
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ct_frame(version: u8, id: str, flags: u16, payload: [u8]) -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str(id)
+    if version == 4u8 {
+        let n: u64 = payload.len()
+        b.push_byte(((n >> 21u64) & 0x7Fu64).to_u8())
+        b.push_byte(((n >> 14u64) & 0x7Fu64).to_u8())
+        b.push_byte(((n >> 7u64) & 0x7Fu64).to_u8())
+        b.push_byte((n & 0x7Fu64).to_u8())
+    } else {
+        b.push_u32_be(payload.len().to_u32())
+    }
+    b.push_u16_be(flags)
+    b.push_bytes(payload)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ct_tag(version: u8, frames: [Vec<u8>], padding: u64) -> Vec<u8> {
+    let body = std.bytes.Bytes.new()
+    for i in 0..frames.len() {
+        body.push_bytes(frames[i].view_of())
+    }
+    let z: u64 = 0u64
+    while z < padding {
+        body.push_byte(0u8)
+        z += 1u64
+    }
+    let b = std.bytes.Bytes.new()
+    b.push_str("ID3")
+    b.push_byte(version)
+    b.push_byte(0u8)
+    b.push_byte(0u8)
+    let n: u64 = body.len()
+    b.push_byte(((n >> 21u64) & 0x7Fu64).to_u8())
+    b.push_byte(((n >> 14u64) & 0x7Fu64).to_u8())
+    b.push_byte(((n >> 7u64) & 0x7Fu64).to_u8())
+    b.push_byte((n & 0x7Fu64).to_u8())
+    b.push_bytes(body.view_of())
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ct_file(version: u8, frames: [Vec<u8>], padding: u64, audio: [u8]) -> Vec<u8> {
+    let tag = ct_tag(version, frames, padding)
+    let out = std.bytes.Bytes.new()
+    out.push_bytes(tag.view_of())
+    out.push_bytes(audio)
+    std.bytes.Bytes.into_vec(move out)
+}
+
+fn ct_text4(s: str) -> Vec<u8> {
+    encode_text_frame(4u8, s)
+}
+
+fn ct_text3(s: str) -> Vec<u8> {
+    encode_text_frame(3u8, s)
+}
+
+fn ct_txxx4(desc: str, value: str) -> Vec<u8> {
+    encode_txxx_frame(4u8, desc, value)
+}
+
+fn ct_txxx3(desc: str, value: str) -> Vec<u8> {
+    encode_txxx_frame(3u8, desc, value)
+}
+
+fn ct_apic() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(0u8)
+    b.push_str("image/jpeg")
+    b.push_byte(0u8)
+    b.push_byte(3u8)
+    b.push_byte(0u8)
+    b.push_bytes([0xFFu8, 0xD8u8, 0xFFu8, 0xD9u8])
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ct_uslt() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_byte(3u8)
+    b.push_str("eng")
+    b.push_str("line one\nline two")
+    b.push_byte(0u8)
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ct_priv() -> Vec<u8> {
+    let b = std.bytes.Bytes.new()
+    b.push_str("library-guard-test")
+    b.push_byte(0u8)
+    b.push_bytes([1u8, 2u8, 3u8])
+    std.bytes.Bytes.into_vec(move b)
+}
+
+fn ct_v4_problem() -> Vec<u8> {
+    let audio = ct_audio()
+    let frames: Vec<Vec<u8>> = [
+        ct_frame(4u8, "TPE1", 0u16, ct_text4("og buda / платина").view_of()),
+        ct_frame(4u8, "TPE2", 0u16, ct_text4("og buda").view_of()),
+        ct_frame(4u8, "TALB", 0u16, ct_text4("FREERIO 3").view_of()),
+        ct_frame(4u8, "TIT2", 0u16, ct_text4("7. 404Error").view_of()),
+        ct_frame(4u8, "TRCK", 0u16, ct_text4("7").view_of()),
+        ct_frame(4u8, "TDRC", 0u16, ct_text4("2024").view_of()),
+        ct_frame(4u8, "TXXX", 0u16, ct_txxx4("MusicBrainz Album Id", "00000000-0000-0000-0000-000000000000").view_of()),
+        ct_frame(4u8, "APIC", 0u16, ct_apic().view_of()),
+        ct_frame(4u8, "USLT", 0u16, ct_uslt().view_of()),
+        ct_frame(4u8, "PRIV", 0u16, ct_priv().view_of()),
+    ]
+    ct_file(4u8, frames, 16u64, audio.view_of())
+}
+
+fn ct_v3_problem() -> Vec<u8> {
+    let audio = ct_audio()
+    let frames: Vec<Vec<u8>> = [
+        ct_frame(3u8, "TPE1", 0u16, ct_text3("OG Buda").view_of()),
+        ct_frame(3u8, "TPE2", 0u16, ct_text3("OG Buda").view_of()),
+        ct_frame(3u8, "TALB", 0u16, ct_text3("FREERIO 3").view_of()),
+        ct_frame(3u8, "TIT2", 0u16, ct_text3("1111. Сайфер").view_of()),
+        ct_frame(3u8, "TRCK", 0u16, ct_text3("2").view_of()),
+        ct_frame(3u8, "TYER", 0u16, ct_text3("2024").view_of()),
+        ct_frame(3u8, "APIC", 0u16, ct_apic().view_of()),
+        ct_frame(3u8, "USLT", 0u16, ct_uslt().view_of()),
+    ]
+    ct_file(3u8, frames, 16u64, audio.view_of())
+}
+
+fn ct_v4_no_year() -> Vec<u8> {
+    let audio = ct_audio()
+    let frames: Vec<Vec<u8>> = [
+        ct_frame(4u8, "TPE1", 0u16, ct_text4("SALUKI").view_of()),
+        ct_frame(4u8, "TPE2", 0u16, ct_text4("SALUKI").view_of()),
+        ct_frame(4u8, "TALB", 0u16, ct_text4("Singles").view_of()),
+        ct_frame(4u8, "TIT2", 0u16, ct_text4("Властелин Калек").view_of()),
+    ]
+    ct_file(4u8, frames, 16u64, audio.view_of())
+}
+
+fn ct_v4_clean() -> Vec<u8> {
+    let audio = ct_audio()
+    let frames: Vec<Vec<u8>> = [
+        ct_frame(4u8, "TPE1", 0u16, ct_text4("OG Buda").view_of()),
+        ct_frame(4u8, "TPE2", 0u16, ct_text4("OG Buda").view_of()),
+        ct_frame(4u8, "TALB", 0u16, ct_text4("FREERIO 3").view_of()),
+        ct_frame(4u8, "TIT2", 0u16, ct_text4("404Error").view_of()),
+        ct_frame(4u8, "TRCK", 0u16, ct_text4("7").view_of()),
+        ct_frame(4u8, "TPOS", 0u16, ct_text4("1/1").view_of()),
+        ct_frame(4u8, "TDRC", 0u16, ct_text4("2024").view_of()),
+        ct_frame(4u8, "TXXX", 0u16, ct_txxx4("MusicBrainz Album Id", mb_album_id("OG Buda", "FREERIO 3")).view_of()),
+        ct_frame(4u8, "APIC", 0u16, ct_apic().view_of()),
+    ]
+    ct_file(4u8, frames, 16u64, audio.view_of())
+}
+
+test "parse_args handles scan fix flags help version and errors" {
+    let e0 = parse_args([])
+    assert e0.cmd == "usage" && e0.error.len() > 0u64
+    assert parse_args(["--help"]).cmd == "help"
+    assert parse_args(["-h"]).cmd == "help"
+    assert parse_args(["--version"]).cmd == "version"
+    assert parse_args(["bogus"]).cmd == "usage"
+    let s = parse_args(["scan", r"Q:\lib"])
+    assert s.cmd == "scan" && s.root == r"Q:\lib" && !s.apply && s.only is .None && s.backup is .None
+    assert parse_args(["scan"]).cmd == "usage"
+    assert parse_args(["scan", "a", "b"]).cmd == "usage"
+    assert parse_args(["scan", "a", "--nope"]).cmd == "usage"
+    let f = parse_args(["fix", r"Q:\lib", "--apply", "--only", "A/b.mp3", "--backup", r"Q:\bak"])
+    assert f.cmd == "fix" && f.root == r"Q:\lib" && f.apply && f.error == ""
+    assert f.only is .Some(ov) && ov == "A/b.mp3"
+    assert f.backup is .Some(bv) && bv == r"Q:\bak"
+    let f2 = parse_args(["fix", "--apply", "lib"])
+    assert f2.cmd == "fix" && f2.root == "lib" && f2.apply && f2.only is .None && f2.backup is .None
+    assert parse_args(["fix"]).cmd == "usage"
+    assert parse_args(["fix", "lib", "--nope"]).cmd == "usage"
+    assert parse_args(["fix", "lib", "--only"]).cmd == "usage"
+    assert parse_args(["fix", "lib", "--backup"]).cmd == "usage"
+    assert parse_args(["fix", "lib", "--only", ""]).cmd == "usage"
+    assert parse_args(["fix", "lib", "--only", "./"]).cmd == "usage"
+    assert parse_args(["fix", "lib", "--only", ".\\"]).cmd == "usage"
+    assert parse_args(["fix", "lib", "--backup", ""]).cmd == "usage"
+    assert parse_args(["fix", "lib", "extra"]).cmd == "usage"
+}
+
+test "relative_path and host joins" {
+    assert relative_path("/lib", "/lib/a.mp3") == "a.mp3"
+    assert relative_path("/lib", "/lib\\Artist - Album\\01. Track One.mp3") == "Artist - Album/01. Track One.mp3"
+    assert relative_path(r"Q:\lib", r"Q:\lib\Singles\x.mp3") == "Singles/x.mp3"
+    assert relative_path("/", "/a.mp3") == "a.mp3"
+    let j = join_rel_host("/base", "A - B/c.mp3")
+    assert j.starts_with("/base")
+    let p = join_rel_parent_host("/base", "A - B/c.mp3")
+    assert p.starts_with("/base") && !p.contains("c.mp3")
+    assert join_rel_parent_host("/base", "a.mp3") == "/base"
+}
+
+test "scan Root on MemFs counts statuses paths and sorting" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/lib/Artist - Album")?
+        std.sys.Fs.make_dir_all("/lib/Singles")?
+        let audio = ct_audio()
+        let f_01 = ct_v4_problem()
+        let f_02 = ct_v3_problem()
+        let f_03 = ct_v4_no_year()
+        let f_04 = ct_v4_clean()
+        std.sys.Fs.write("/lib/Artist - Album/01. Track One.mp3", f_01)?
+        std.sys.Fs.write("/lib/Artist - Album/02. Сайфер.mp3", f_02)?
+        std.sys.Fs.write("/lib/Singles/03_no_year.mp3", f_03)?
+        std.sys.Fs.write("/lib/Singles/04_clean.mp3", f_04)?
+        std.sys.Fs.write("/lib/No Tags.mp3", audio)?
+        std.sys.Fs.write("/lib/Empty.mp3", [])?
+        std.sys.Fs.write("/lib/lrc.mp3", std.bytes.of_str("[00:00.70] Yeah,"))?
+        std.sys.Fs.write("/lib/UPPER.MP3", ct_v4_clean())?
+        let flagged = ct_tag(4u8, [], 0u64)
+        flagged[5] = 0x40u8
+        let fb = std.bytes.Bytes.new()
+        fb.push_bytes(flagged.view_of())
+        fb.push_bytes(audio.view_of())
+        std.sys.Fs.write("/lib/unsupported.mp3", std.bytes.Bytes.into_vec(move fb))?
+        let h22: Vec<u8> = [73u8, 68u8, 51u8, 2u8, 0u8, 0u8, 0u8, 0u8, 0u8, 0u8]
+        let vb = std.bytes.Bytes.new()
+        vb.push_bytes(h22.view_of())
+        vb.push_bytes(audio.view_of())
+        std.sys.Fs.write("/lib/v22.mp3", std.bytes.Bytes.into_vec(move vb))?
+        std.sys.Fs.write("/lib/Singles/06_not_mp3.flac", std.bytes.of_str("fLaC"))?
+        std.sys.Fs.write("/lib/album.m4a", [1u8, 2u8])?
+        std.sys.Fs.write("/lib/other.ogg", [1u8, 2u8])?
+        std.sys.Fs.write("/lib/notes.txt", std.bytes.of_str("x"))?
+
+        let rep = scan_root("/lib")?
+        assert rep.root == "/lib"
+        assert rep.files_scanned == 14u64
+        assert rep.mp3 == 10u64 && rep.flac == 1u64 && rep.m4a == 1u64 && rep.other_audio == 1u64
+        assert rep.audio == 13u64
+        assert rep.readable_mp3 == 5u64 && rep.ok == 2u64 && rep.fixable == 3u64
+        assert rep.readable_flac == 0u64 && rep.ok_flac == 0u64 && rep.fixable_flac == 0u64
+        assert rep.ok_mp3 == 2u64 && rep.fixable_mp3 == 3u64
+        assert rep.unreadable == 3u64 && rep.unsupported == 2u64
+        assert rep.with_warnings == 1u64
+        assert rep.warnings_summary.len() == 1u64
+        assert rep.warnings_summary[0].code == "missing_year" && rep.warnings_summary[0].count == 1u64
+        assert rep.tracks.len() == 11u64
+        assert rep.tracks[0].path == "Artist - Album/01. Track One.mp3"
+        assert rep.tracks[1].path == "Artist - Album/02. Сайфер.mp3"
+        assert rep.tracks[2].path == "Empty.mp3"
+        assert rep.tracks[3].path == "No Tags.mp3"
+        assert rep.tracks[4].path == "Singles/03_no_year.mp3"
+        assert rep.tracks[5].path == "Singles/04_clean.mp3"
+        assert rep.tracks[6].path == "Singles/06_not_mp3.flac"
+        assert rep.tracks[7].path == "UPPER.MP3"
+        assert rep.tracks[8].path == "lrc.mp3"
+        assert rep.tracks[9].path == "unsupported.mp3"
+        assert rep.tracks[10].path == "v22.mp3"
+        assert rep.tracks[0].status == "fixable" && rep.tracks[0].id3_version == "2.4"
+        assert rep.tracks[0].format == "mp3"
+        assert rep.tracks[0].changes.len() == 3u64
+        assert rep.tracks[1].status == "fixable" && rep.tracks[1].id3_version == "2.3"
+        assert rep.tracks[1].format == "mp3"
+        assert rep.tracks[1].changes.len() == 3u64
+        assert rep.tracks[2].status == "unreadable" && rep.tracks[2].error == "empty file"
+        assert rep.tracks[3].status == "no_id3" && rep.tracks[3].error.len() > 0u64
+        assert rep.tracks[4].status == "fixable" && rep.tracks[4].warnings.len() == 1u64 && rep.tracks[4].warnings[0] == "missing_year"
+        assert rep.tracks[5].status == "ok" && rep.tracks[5].changes.len() == 0u64
+        assert rep.tracks[6].format == "flac" && rep.tracks[6].status == "unreadable"
+        assert rep.tracks[6].error == "truncated metadata block header" && rep.tracks[6].id3_version == ""
+        assert rep.tracks[7].status == "ok" && rep.tracks[7].path.ends_with(".MP3")
+        assert rep.tracks[8].status == "unreadable"
+        assert rep.tracks[9].status == "unsupported"
+        assert rep.tracks[10].status == "unsupported" && rep.tracks[10].id3_version == ""
+        // scan is read-only: original bytes unchanged
+        let again = std.sys.Fs.read("/lib/Artist - Album/01. Track One.mp3")?
+        assert std.bytes.eq(again.view_of(), f_01.view_of())
+        // deterministic
+        let rep2 = scan_root("/lib")?
+        assert std.json.encode(rep) == std.json.encode(rep2)
+    }
+}
+
+test "fix dry-run apply backup idempotence on MemFs" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib/Artist - Album")?
+        std.sys.Fs.make_dir_all("/lib/Singles")?
+        let orig_01 = ct_v4_problem()
+        let orig_02 = ct_v3_problem()
+        let orig_03 = ct_v4_no_year()
+        let orig_04 = ct_v4_clean()
+        let no_tags = ct_audio()
+        std.sys.Fs.write("/lib/Artist - Album/01. Track One.mp3", orig_01)?
+        std.sys.Fs.write("/lib/Artist - Album/02. Сайфер.mp3", orig_02)?
+        std.sys.Fs.write("/lib/Singles/03_no_year.mp3", orig_03)?
+        std.sys.Fs.write("/lib/Singles/04_clean.mp3", orig_04)?
+        std.sys.Fs.write("/lib/No Tags.mp3", no_tags)?
+        std.sys.Fs.write("/lib/Empty.mp3", [])?
+        std.sys.Fs.write("/lib/lrc.mp3", std.bytes.of_str("[00:00.70] Yeah,"))?
+
+        // dry-run: no writes, no backup dir
+        let dry = fix_root("/lib", false, "", "")?
+        assert !dry.apply && dry.backup_dir == "" && dry.changed_count == 3u64 && dry.failed_count == 0u64
+        assert dry.changed.len() == 3u64 && dry.results.len() == 7u64
+        assert dry.results[0].status == "skipped" && dry.results[0].changes.len() == 3u64
+        assert dry.results[5].status == "unchanged"
+        assert dry.results[6].status == "skipped" && dry.results[6].error.len() > 0u64
+        assert !(std.sys.Fs.exists("/backup")?)
+        let still_01 = std.sys.Fs.read("/lib/Artist - Album/01. Track One.mp3")?
+        assert std.bytes.eq(still_01.view_of(), orig_01.view_of())
+
+        // apply
+        let ap = fix_root("/lib", true, "", "/backup")?
+        assert ap.apply && ap.backup_dir == "/backup"
+        assert ap.changed_count == 3u64 && ap.failed_count == 0u64 && ap.changed.len() == 3u64
+        assert ap.results[0].status == "changed"
+        assert ap.results[5].status == "unchanged"
+        assert ap.results[6].status == "skipped"
+
+        let names: Vec<str> = ["Artist - Album/01. Track One.mp3", "Artist - Album/02. Сайфер.mp3", "Singles/03_no_year.mp3"]
+        let origs: Vec<Vec<u8>> = [orig_01.clone(), orig_02.clone(), orig_03.clone()]
+        for i in 0..names.len() {
+            let full = join_rel_host("/lib", names[i])
+            let bak = join_rel_host("/backup", names[i])
+            let bb = std.sys.Fs.read(bak)?
+            assert std.bytes.eq(bb.view_of(), origs[i].view_of())
+            let nb = std.sys.Fs.read(full)?
+            assert verify_new_file(origs[i].view_of(), nb.view_of(), base_name(names[i])) == ""
+            let fnew = analyze_file_bytes(nb.view_of(), base_name(names[i]))
+            assert fnew.analysis.status == "ok"
+            if i == 1u64 {
+                assert fnew.header.major == 3u8
+            } else {
+                assert fnew.header.major == 4u8
+            }
+        }
+        assert !(std.sys.Fs.exists(join_rel_host("/backup", "Singles/04_clean.mp3"))?)
+        assert !(std.sys.Fs.exists(join_rel_host("/backup", "No Tags.mp3"))?)
+        // clean and unreadable files untouched
+        let after_04 = std.sys.Fs.read("/lib/Singles/04_clean.mp3")?
+        assert std.bytes.eq(after_04.view_of(), orig_04.view_of())
+        let after_nt = std.sys.Fs.read("/lib/No Tags.mp3")?
+        assert std.bytes.eq(after_nt.view_of(), no_tags.view_of())
+
+        // second scan: no more fixable
+        let scan2 = scan_root("/lib")?
+        assert scan2.fixable == 0u64 && scan2.ok == 4u64 && scan2.unreadable == 2u64
+        // second apply: zero changes, no new backup dir, files untouched
+        let before_second = std.sys.Fs.read("/lib/Artist - Album/01. Track One.mp3")?
+        let ap2 = fix_root("/lib", true, "", "/backup2")?
+        assert ap2.changed_count == 0u64 && ap2.failed_count == 0u64 && ap2.apply && ap2.backup_dir == "/backup2"
+        assert !(std.sys.Fs.exists("/backup2")?)
+        let after_second = std.sys.Fs.read("/lib/Artist - Album/01. Track One.mp3")?
+        assert std.bytes.eq(before_second.view_of(), after_second.view_of())
+    }
+}
+
+test "fix --only limits to one file and rejects missing" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let a = ct_v4_problem()
+        let b = ct_v4_problem()
+        std.sys.Fs.write("/lib/A.mp3", a)?
+        std.sys.Fs.write("/lib/B.mp3", b)?
+        let rep = fix_root("/lib", true, "A.mp3", "/bak")?
+        assert rep.changed_count == 1u64 && rep.failed_count == 0u64 && rep.results.len() == 1u64
+        assert rep.changed[0].path == "A.mp3" && rep.results[0].status == "changed"
+        assert std.sys.Fs.exists("/bak/A.mp3")? && !(std.sys.Fs.exists("/bak/B.mp3")?)
+        let after_b = std.sys.Fs.read("/lib/B.mp3")?
+        assert std.bytes.eq(after_b.view_of(), b.view_of())
+        let after_a = std.sys.Fs.read("/lib/A.mp3")?
+        assert analyze_file_bytes(after_a.view_of(), "A.mp3").analysis.status == "ok"
+        let missing = try {
+            let _ = fix_root("/lib", true, "Nope.mp3", "/bak2")?
+            false
+        } catch {
+            GuardError { .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert missing
+        assert !(std.sys.Fs.exists("/bak2")?)
+    }
+}
+
+test "backup inside library is rejected before any write" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let orig = ct_v4_problem()
+        std.sys.Fs.write("/lib/A.mp3", orig)?
+        let rejected = try {
+            let _ = fix_root("/lib", true, "", "/lib/backup")?
+            false
+        } catch {
+            GuardError { .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert rejected
+        let rejected_same = try {
+            let _ = fix_root("/lib", true, "", "/lib")?
+            false
+        } catch {
+            GuardError { .. } => true,
+            std.sys.IoError { .. } => false,
+        }
+        assert rejected_same
+        let after = std.sys.Fs.read("/lib/A.mp3")?
+        assert std.bytes.eq(after.view_of(), orig.view_of())
+        assert !(std.sys.Fs.exists("/lib/backup")?)
+    }
+}
+
+test "default backup dir is created outside library" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/work/library")?
+        let orig = ct_v4_problem()
+        std.sys.Fs.write("/work/library/A.mp3", orig)?
+        let rep = fix_root("/work/library", true, "", "")?
+        assert rep.apply && rep.changed_count == 1u64 && rep.failed_count == 0u64
+        assert rep.backup_dir.contains("library-guard-backups")
+        let bak = std.sys.Fs.read(join_rel_host(rep.backup_dir, "A.mp3"))?
+        assert std.bytes.eq(bak.view_of(), orig.view_of())
+        let after = std.sys.Fs.read("/work/library/A.mp3")?
+        assert analyze_file_bytes(after.view_of(), "A.mp3").analysis.status == "ok"
+    }
+}
+
+test "SimFs fault on backup keeps original intact" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let orig = ct_v4_problem()
+        std.sys.Fs.write("/lib/A.mp3", orig)?
+        let before = std.sys.Fs.read("/lib/A.mp3")?
+        // setup write already consumed op 1 on the cumulative SimFs counter
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 2, space: 0 })
+        let rep = fix_root("/lib", true, "", "/bak")?
+        assert rep.failed_count == 1u64 && rep.changed_count == 0u64
+        assert rep.results[0].status == "failed" && rep.results[0].error.len() > 0u64
+        let after = std.sys.Fs.read("/lib/A.mp3")?
+        assert std.bytes.eq(after.view_of(), before.view_of())
+    }
+}
+
+test "SimFs fault on target write after backup keeps original intact" {
+    provide { std.sim.SimDisk, std.sys.SimFs, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let orig = ct_v4_problem()
+        std.sys.Fs.write("/lib/A.mp3", orig)?
+        let before = std.sys.Fs.read("/lib/A.mp3")?
+        // op 1 = setup write, op 2 = backup write (succeeds), op 3 = target write (fails)
+        std.sim.Disk.faults(std.sim.SimFsFaults { eio_at: 3, space: 0 })
+        let rep = fix_root("/lib", true, "", "/bak")?
+        assert rep.failed_count == 1u64 && rep.changed_count == 0u64
+        assert rep.results[0].status == "failed" && rep.results[0].error.len() > 0u64
+        let after = std.sys.Fs.read("/lib/A.mp3")?
+        assert std.bytes.eq(after.view_of(), before.view_of())
+        let bak = std.sys.Fs.read(join_rel_host("/bak", "A.mp3"))?
+        assert std.bytes.eq(bak.view_of(), before.view_of())
+    }
+}
+
+test "read-only target fails without touching file or creating backup" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Clock.Fixed } {
+        let td = std.r#test.TempDir.with_prefix("lgro")?
+        defer std.r#test.TempDir.close_quiet(move td)
+        let td_path = std.r#test.TempDir.path(td)
+        let flavor = std.path.host_flavor()
+        let lib = std.path.join_in(flavor, td_path, "lib")
+        std.sys.Fs.make_dir_all(lib)?
+        let path = std.path.join_in(flavor, lib, "A.mp3")
+        let orig = ct_v4_problem()
+        std.sys.Fs.write(path, orig)?
+        let fd = std.sys.Fs.open(path, std.sys.OpenHow.ReadWrite)?
+        defer {
+            let _ = try std.sys.set_file_mode(fd, 420u32)
+            std.sys.Fs.close_quiet(move fd)
+        }
+        std.sys.set_file_mode(fd, 292u32)?
+        let bak = std.path.join_in(flavor, td_path, "bak")
+        let rep = fix_root(lib, true, "", bak)?
+        assert rep.changed_count == 0u64 && rep.failed_count == 1u64
+        assert rep.results.len() == 1u64 && rep.results[0].status == "failed"
+        assert rep.results[0].error.contains("not writable")
+        assert !(std.sys.Fs.exists(bak)?)
+        let after = std.sys.Fs.read(path)?
+        assert std.bytes.eq(after.view_of(), orig.view_of())
+    }
+}
+
+test "cli main --version --help and usage errors" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Env.Test.push_arg("--version")
+        let c1 = main()
+        assert c1 == 0u8
+        assert std.sys.Stdio.Capture.stdout_text()? == "library-guard 0.1.0\n"
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("--help")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c2 = main()
+        assert c2 == 0u8
+        let help = std.sys.Stdio.Capture.stdout_text()?
+        assert help.contains("Usage:") && help.contains("library-guard fix <dir>")
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c3 = main()
+        assert c3 == 2u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("Usage:")
+
+        std.sys.Env.Test.push_arg("bogus")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c4 = main()
+        assert c4 == 2u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("unknown command")
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("fix")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c5 = main()
+        assert c5 == 2u8 && std.sys.Stdio.Capture.stderr_text()?.contains("fix requires")
+    }
+}
+
+test "cli main scan and fix JSON and error exit codes" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed } {
+        std.sys.Fs.make_dir_all("/lib")?
+        let orig = ct_v4_problem()
+        std.sys.Fs.write("/lib/A.mp3", orig)?
+
+        std.sys.Env.Test.push_arg("scan")
+        std.sys.Env.Test.push_arg("/lib")
+        let c1 = main()
+        assert c1 == 0u8
+        let out = std.sys.Stdio.Capture.stdout_text()?
+        let rep = std.json.decode<ScanReport>(out)?
+        assert rep.root == "/lib" && rep.files_scanned == 1u64 && rep.mp3 == 1u64
+        assert rep.readable_mp3 == 1u64 && rep.fixable == 1u64
+        assert rep.tracks.len() == 1u64 && rep.tracks[0].path == "A.mp3"
+        assert rep.tracks[0].status == "fixable" && rep.tracks[0].changes.len() == 3u64
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Env.Test.push_arg("scan")
+        std.sys.Env.Test.push_arg("/missing")
+        std.sys.Stdio.Capture.clear_stderr()
+        let c_missing = main()
+        assert c_missing == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("library-guard:")
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("fix")
+        std.sys.Env.Test.push_arg("/lib")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c2 = main()
+        assert c2 == 0u8
+        let dry = std.json.decode<FixReport>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert !dry.apply && dry.changed_count == 1u64 && dry.failed_count == 0u64 && dry.backup_dir == ""
+        assert dry.results[0].status == "skipped" && dry.results[0].changes.len() == 3u64
+        let after_dry = std.sys.Fs.read("/lib/A.mp3")?
+        assert std.bytes.eq(after_dry.view_of(), orig.view_of())
+
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("fix")
+        std.sys.Env.Test.push_arg("/lib")
+        std.sys.Env.Test.push_arg("--only")
+        std.sys.Env.Test.push_arg("A.mp3")
+        std.sys.Env.Test.push_arg("--apply")
+        std.sys.Env.Test.push_arg("--backup")
+        std.sys.Env.Test.push_arg("/bak")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c3 = main()
+        assert c3 == 0u8
+        let ap = std.json.decode<FixReport>(std.sys.Stdio.Capture.stdout_text()?)?
+        assert ap.apply && ap.backup_dir == "/bak" && ap.changed_count == 1u64 && ap.failed_count == 0u64
+        assert ap.results[0].status == "changed" && ap.results[0].changes.len() == 3u64
+        assert std.sys.Fs.exists("/bak/A.mp3")?
+        let fixed = std.sys.Fs.read("/lib/A.mp3")?
+        assert analyze_file_bytes(fixed.view_of(), "A.mp3").analysis.status == "ok"
+
+        // backup inside library: exit 1, stderr, original untouched
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("fix")
+        std.sys.Env.Test.push_arg("/lib")
+        std.sys.Env.Test.push_arg("--apply")
+        std.sys.Env.Test.push_arg("--backup")
+        std.sys.Env.Test.push_arg("/lib/backup")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c4 = main()
+        assert c4 == 1u8
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("outside the library")
+        assert !(std.sys.Fs.exists("/lib/backup")?)
+        let fixed2 = std.sys.Fs.read("/lib/A.mp3")?
+        assert std.bytes.eq(fixed2.view_of(), fixed.view_of())
+
+        // --only not found: exit 1
+        std.sys.Env.Test.clear_args()
+        std.sys.Env.Test.push_arg("fix")
+        std.sys.Env.Test.push_arg("/lib")
+        std.sys.Env.Test.push_arg("--only")
+        std.sys.Env.Test.push_arg("Nope.mp3")
+        std.sys.Stdio.Capture.clear_stdout()
+        std.sys.Stdio.Capture.clear_stderr()
+        let c5 = main()
+        assert c5 == 1u8 && std.sys.Stdio.Capture.stderr_text()?.contains("--only")
+    }
+}

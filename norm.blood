@@ -1,0 +1,279 @@
+﻿namespace library_guard
+
+// Pure normalization rules for library-guard (see docs/mvp-spec.md).
+
+pub fn ascii_ws(b: u8) -> bool {
+    b == 32u8 || b == 9u8 || b == 10u8 || b == 13u8 || b == 11u8 || b == 12u8
+}
+
+pub fn ascii_digit(b: u8) -> bool {
+    b >= 48u8 && b <= 57u8
+}
+
+pub fn ascii_lower(b: u8) -> u8 {
+    if b >= 65u8 && b <= 90u8 { b + 32u8 } else { b }
+}
+
+pub fn mb_album_id(album_artist: str, album: str) -> str {
+    let aa = std.text.lower(std.text.trim(album_artist))
+    let al = std.text.lower(std.text.trim(album))
+    let key = "${aa}---${al}"
+    let d: [u8; 16] = std.crypto.md5(key)
+    let h = std.enc.hex_str(d)
+    "${h[0..8]}-${h[8..12]}-${h[12..16]}-${h[16..20]}-${h[20..32]}"
+}
+
+fn bytes_match_at(src: [u8], at: u64, pat: str) -> bool {
+    if at + pat.len() > src.len() { return false }
+    let i: u64 = 0
+    while i < pat.len() {
+        if src[at + i] != pat.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+pub fn clean_meta(s: str) -> str {
+    let src: [u8] = s
+    let n: u64 = src.len()
+    let out = std.bytes.Bytes.with_capacity(n)
+    let pat = "SpotubeDL.com"
+    let plen: u64 = pat.len()
+    let i: u64 = 0
+    while i < n {
+        if src[i] == 0u8 {
+            i += 1
+            continue
+        }
+        if i + plen <= n && bytes_match_at(src, i, pat) {
+            while out.len() > 0u64 && ascii_ws(out.byte(out.len() - 1u64)) {
+                out.truncate(out.len() - 1u64)
+            }
+            if out.len() > 0u64 && out.byte(out.len() - 1u64) == 45u8 {
+                out.truncate(out.len() - 1u64)
+                while out.len() > 0u64 && ascii_ws(out.byte(out.len() - 1u64)) {
+                    out.truncate(out.len() - 1u64)
+                }
+            }
+            i = i + plen
+            while i < n && ascii_ws(src[i]) { i += 1 }
+            continue
+        }
+        out.push_byte(src[i])
+        i += 1
+    }
+    std.text.trim(std.text.from_utf8_lossy(out.view_of()))
+}
+
+fn match_word_ci(s: [u8], at: u64, kw: str) -> bool {
+    if at + kw.len() > s.len() { return false }
+    let i: u64 = 0
+    while i < kw.len() {
+        if ascii_lower(s[at + i]) != kw.byte(i) { return false }
+        i += 1
+    }
+    true
+}
+
+fn match_feat_keyword(s: [u8], at: u64) -> u64 {
+    if match_word_ci(s, at, "featuring") { return at + 9u64 }
+    if match_word_ci(s, at, "feat.") { return at + 5u64 }
+    if match_word_ci(s, at, "feat") { return at + 4u64 }
+    if match_word_ci(s, at, "ft.") { return at + 3u64 }
+    if match_word_ci(s, at, "ft") { return at + 2u64 }
+    at
+}
+
+fn match_feat_delim(s: [u8], ws_start: u64) -> u64 {
+    let n: u64 = s.len()
+    let j: u64 = ws_start
+    while j < n && ascii_ws(s[j]) { j += 1 }
+    let k: u64 = match_feat_keyword(s, j)
+    if k == j { return ws_start }
+    if k >= n || !ascii_ws(s[k]) { return ws_start }
+    let e: u64 = k
+    while e < n && ascii_ws(s[e]) {
+        e += 1
+    }
+    e
+}
+
+fn slash_is_acdc(s: [u8], i: u64) -> bool {
+    if i < 2u64 || i + 2u64 >= s.len() { return false }
+    ascii_lower(s[i - 2u64]) == 97u8
+        && ascii_lower(s[i - 1u64]) == 99u8
+        && ascii_lower(s[i + 1u64]) == 100u8
+        && ascii_lower(s[i + 2u64]) == 99u8
+}
+
+fn push_artist_part(mut parts: Vec<str>, piece: [u8]) {
+    let t = std.text.trim(std.text.from_utf8_lossy(piece))
+    if t.len() == 0u64 { return }
+    let key = std.text.lower(t)
+    let dup = for i in 0..parts.len() {
+        if std.text.lower(parts[i]) == key { break true }
+    } else { false }
+    if !dup { parts.push(t) }
+}
+
+pub fn normalize_artist(raw: str) -> str {
+    let cleaned = clean_meta(raw)
+    let s: [u8] = cleaned
+    let n: u64 = s.len()
+    let parts: Vec<str> = Vec.new()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        let b: u8 = s[i]
+        if b == 47u8 {
+            if !slash_is_acdc(s, i) {
+                push_artist_part(mut parts, s[start..i])
+                i += 1
+                start = i
+                continue
+            }
+            i += 1
+            continue
+        }
+        if b == 59u8 {
+            push_artist_part(mut parts, s[start..i])
+            i += 1
+            start = i
+            continue
+        }
+        if ascii_ws(b) {
+            let fe = match_feat_delim(s, i)
+            if fe > i {
+                push_artist_part(mut parts, s[start..i])
+                i = fe
+                start = i
+                continue
+            }
+        }
+        i += 1
+    }
+    push_artist_part(mut parts, s[start..n])
+    std.text.join(parts, " / ")
+}
+
+pub struct LeadingTitle {
+    pub matched: bool,
+    pub digits: str,
+    pub rest: str,
+}
+
+pub fn parse_leading_title(title: str) -> LeadingTitle {
+    let s: [u8] = title
+    let n: u64 = s.len()
+    let i: u64 = 0
+    while i < n && ascii_digit(s[i]) { i += 1 }
+    if i == 0u64 || i >= n || s[i] != 46u8 {
+        return LeadingTitle { matched: false, digits: "", rest: "" }
+    }
+    let digits = std.text.from_utf8_lossy(s[0..i])
+    let j: u64 = i + 1u64
+    let ws: u64 = j
+    while j < n && ascii_ws(s[j]) { j += 1 }
+    if j == ws || j >= n {
+        return LeadingTitle { matched: false, digits: "", rest: "" }
+    }
+    LeadingTitle { matched: true, digits: digits, rest: std.text.from_utf8_lossy(s[j..n]) }
+}
+
+pub fn base_name(path: str) -> str {
+    let s: [u8] = path
+    let n: u64 = s.len()
+    let start: u64 = 0
+    let i: u64 = 0
+    while i < n {
+        if s[i] == 47u8 || s[i] == 92u8 { start = i + 1u64 }
+        i += 1
+    }
+    std.text.from_utf8_lossy(s[start..n])
+}
+
+pub fn file_extension_lower(name: str) -> str {
+    let s: [u8] = name
+    let n: u64 = s.len()
+    let dot: u64 = n
+    let k: u64 = n
+    let found = false
+    while k > 0u64 {
+        k -= 1u64
+        if s[k] == 46u8 {
+            dot = k
+            found = true
+            break
+        }
+    }
+    if !found || dot == 0u64 || dot + 1u64 >= n { return "" }
+    std.text.ascii_lower_str(std.text.from_utf8_lossy(s[dot + 1u64..n]))
+}
+
+pub fn recover_title_from_filename(file_name: str) -> str {
+    let base = base_name(file_name)
+    let sb: [u8] = base
+    let n: u64 = sb.len()
+    let last_dot: u64 = n
+    let k: u64 = n
+    let has_dot = false
+    while k > 0u64 {
+        k -= 1u64
+        if sb[k] == 46u8 {
+            last_dot = k
+            has_dot = true
+            break
+        }
+    }
+    let stem_end: u64 = if has_dot && last_dot > 0u64 { last_dot } else { n }
+    let stem = std.text.from_utf8_lossy(sb[0..stem_end])
+    let st: [u8] = stem
+    let sn: u64 = st.len()
+    let di: u64 = 0
+    while di < sn && ascii_digit(st[di]) { di += 1 }
+    let start: u64 = 0
+    if di > 0u64 && di < sn && st[di] == 46u8 {
+        let j: u64 = di + 1u64
+        while j < sn && ascii_ws(st[j]) { j += 1 }
+        start = j
+    }
+    let rest = std.text.from_utf8_lossy(st[start..sn])
+    let rb: [u8] = rest
+    let rn: u64 = rb.len()
+    let mut_flag = false
+    let cut: u64 = 0
+    let idx: u64 = 0
+    while idx + 2u64 < rn {
+        if rb[idx] == 32u8 && rb[idx + 1u64] == 45u8 && rb[idx + 2u64] == 32u8 {
+            cut = idx + 3u64
+            mut_flag = true
+            break
+        }
+        idx += 1
+    }
+    let title_bytes: [u8] = if mut_flag { rb[cut..rn] } else { rb[0..rn] }
+    std.text.trim(std.text.from_utf8_lossy(title_bytes))
+}
+
+pub fn extract_year(s: str) -> str {
+    let b: [u8] = s
+    let n: u64 = b.len()
+    if n < 4u64 { return "" }
+    let i: u64 = 0
+    while i + 4u64 <= n {
+        if ascii_digit(b[i]) && ascii_digit(b[i + 1u64]) && ascii_digit(b[i + 2u64]) && ascii_digit(b[i + 3u64]) {
+            let d0: u8 = b[i]
+            let d1: u8 = b[i + 1u64]
+            if (d0 == 49u8 && d1 == 57u8) || (d0 == 50u8 && d1 == 48u8) {
+                return std.text.from_utf8_lossy(b[i..i + 4u64])
+            }
+        }
+        i += 1
+    }
+    ""
+}
+
+pub fn has_spam_url(s: str) -> bool {
+    let l = std.text.lower(s)
+    l.contains("vk.com") || l.contains("vk.ru")
+}
