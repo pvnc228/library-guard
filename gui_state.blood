@@ -16,6 +16,7 @@ pub struct Toast {
 }
 
 pub struct App {
+    pub ru: bool = false
     pub mode: Mode = Mode.Empty
     pub path: str = ""
     pub tracks: Vec<library_guard.TrackReport> = []
@@ -60,8 +61,9 @@ pub enum Msg {
 // ---------------------------------------------------------------------------
 // Constructors
 
-pub fn App.new(path: str) -> App {
+pub fn App.new(path: str, ru: bool) -> App {
     App {
+        ru: ru
         mode: Mode.Empty
         path: path.clone()
     }
@@ -122,14 +124,14 @@ pub fn apply_enabled(s: App) -> bool {
 
 pub fn apply_button_label(s: App) -> str {
     if s.mode is Mode.Ready && s.counts.fixable_changes > 0u64 {
-        return "Применить ${s.counts.fixable_changes} ${changes_word(s.counts.fixable_changes)}…"
+        return if s.ru { "Применить ${s.counts.fixable_changes} ${changes_word(s.ru, s.counts.fixable_changes)}…" } else { "Apply ${s.counts.fixable_changes} ${changes_word(s.ru, s.counts.fixable_changes)}…" }
     }
-    "Правок нет — всё в порядке"
+    if s.ru { "Правок нет — всё в порядке" } else { "No changes needed" }
 }
 
 pub fn confirm_label(s: App) -> str {
-    if s.dialog is Dialog.Applying { return "Применяю…" }
-    "Применить ${s.counts.fixable_changes} ${changes_word(s.counts.fixable_changes)}"
+    if s.dialog is Dialog.Applying { return if s.ru { "Применяю…" } else { "Applying…" } }
+    if s.ru { "Применить ${s.counts.fixable_changes} ${changes_word(s.ru, s.counts.fixable_changes)}" } else { "Apply ${s.counts.fixable_changes} ${changes_word(s.ru, s.counts.fixable_changes)}" }
 }
 
 /// True when the selected track is MP3 (safety note wording); FLAC otherwise.
@@ -199,7 +201,7 @@ pub fn apply_failed(mut s: App, message: str) {
     s.pending = Effect.None
     s.toast = .Some(Toast {
         tone: ToastTone.Danger
-        title: "Не удалось применить правки"
+        title: if s.ru { "Не удалось применить правки" } else { "Could not apply changes" }
         detail: message.clone()
     })
 }
@@ -230,7 +232,7 @@ pub fn apply_finished(mut s: App, fr: library_guard.FixReport, move rep: Option<
         .None => {
             // The fixes were written, but the refresher scan failed: never show stale rows as if nothing changed.
             s.mode = Mode.Error
-            s.error_msg = "Правки записаны, но повторный скан не удался: ${rescan_error}"
+            s.error_msg = if s.ru { "Правки записаны, но повторный скан не удался: ${rescan_error}" } else { "Changes saved, but the rescan failed: ${rescan_error}" }
             s.tracks.clear()
             s.warnings_summary.clear()
             s.counts = GuiCounts {}
@@ -244,15 +246,15 @@ pub fn apply_finished(mut s: App, fr: library_guard.FixReport, move rep: Option<
         if s.tab is Tab.Fixable && s.counts.fixable == 0u64 { s.tab = Tab.All }
         recompute(mut s)
     }
-    let title = "Готово: ${fr.changed_count} ${files_word(fr.changed_count)} исправлено, ${fr.failed_count} ${errors_word(fr.failed_count)}"
+    let title = if s.ru { "Готово: ${fr.changed_count} ${files_word(s.ru, fr.changed_count)} исправлено, ${fr.failed_count} ${errors_word(s.ru, fr.failed_count)}" } else { "Fixed ${fr.changed_count} ${files_word(s.ru, fr.changed_count)} · ${fr.failed_count} ${errors_word(s.ru, fr.failed_count)}" }
     let detail = if fr.failed_count == 0u64 {
         if fr.changed_count == 0u64 {
-            "Изменений не потребовалось"
+            if s.ru { "Изменений не потребовалось" } else { "No changes needed" }
         } else {
-            "Правок: ${applied_changes} · резервная копия: ${fr.backup_dir}"
+            if s.ru { "Правок: ${applied_changes} · резервная копия: ${fr.backup_dir}" } else { "Changes: ${applied_changes} · Backup: ${fr.backup_dir}" }
         }
     } else if fr.backup_dir.len() > 0u64 {
-        "${first_err} · резервная копия: ${fr.backup_dir}"
+        if s.ru { "${first_err} · резервная копия: ${fr.backup_dir}" } else { "${first_err} · Backup: ${fr.backup_dir}" }
     } else {
         first_err.clone()
     }

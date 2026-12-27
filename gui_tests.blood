@@ -207,7 +207,7 @@ fn gt_sample() -> library_guard.ScanReport {
 fn gt_backup() -> str { r"C:\backup\2026-12-27_120000" }
 
 fn gt_app() -> App {
-    let s = App.new(DEFAULT_PATH)
+    let s = App.new(DEFAULT_PATH, true)
     let rep = gt_sample()
     scan_done(mut s, move rep, gt_backup())
     s
@@ -359,65 +359,65 @@ test "parse_launch handles --library forms, help and errors" {
 test "labels: formats, frames (case-insensitive), issues, warnings, errors" {
     let ts = gt_sample_tracks()
     // Format chips
-    assert format_chip(ts[0u64]) == "MP3 · ID3v2.4"
-    assert format_chip(ts[2u64]) == "MP3 · ID3v2.3"
-    assert format_chip(ts[3u64]) == "FLAC · Vorbis"
-    assert format_chip(ts[5u64]) == "FLAC · не читается"
-    assert format_chip(ts[6u64]) == "FLAC · не поддерживается"
-    assert format_chip(ts[7u64]) == "MP3 · не читается"
-    assert format_chip(ts[8u64]) == "MP3 · нет ID3"
+    assert format_chip(true, ts[0u64]) == "MP3 · ID3v2.4"
+    assert format_chip(true, ts[2u64]) == "MP3 · ID3v2.3"
+    assert format_chip(true, ts[3u64]) == "FLAC · Vorbis"
+    assert format_chip(true, ts[5u64]) == "FLAC · не читается"
+    assert format_chip(true, ts[6u64]) == "FLAC · не поддерживается"
+    assert format_chip(true, ts[7u64]) == "MP3 · не читается"
+    assert format_chip(true, ts[8u64]) == "MP3 · нет ID3"
     // Status labels & row chips
-    assert status_label(ts[0u64]) == "Можно исправить" && track_chip(ts[0u64]) == "1 правка"
-    assert status_label(ts[2u64]) == "Можно исправить" && track_chip(ts[2u64]) == "2 правки"
-    assert status_label(ts[1u64]) == "В порядке · есть замечания" && track_chip(ts[1u64]) == "1 предупр."
-    assert status_label(ts[4u64]) == "В порядке" && track_chip(ts[4u64]) == "ОК"
-    assert status_label(ts[7u64]) == "Битый файл" && track_chip(ts[7u64]) == "битый"
-    assert status_label(ts[8u64]) == "Нет ID3-тега" && track_chip(ts[8u64]) == "нет ID3"
-    assert status_label(ts[6u64]) == "Не поддерживается" && track_chip(ts[6u64]) == "не MP3"
+    assert status_label(true, ts[0u64]) == "Можно исправить" && track_chip(true, ts[0u64]) == "1 правка"
+    assert status_label(true, ts[2u64]) == "Можно исправить" && track_chip(true, ts[2u64]) == "2 правки"
+    assert status_label(true, ts[1u64]) == "В порядке · есть замечания" && track_chip(true, ts[1u64]) == "1 предупр."
+    assert status_label(true, ts[4u64]) == "В порядке" && track_chip(true, ts[4u64]) == "ОК"
+    assert status_label(true, ts[7u64]) == "Битый файл" && track_chip(true, ts[7u64]) == "битый"
+    assert status_label(true, ts[8u64]) == "Нет ID3-тега" && track_chip(true, ts[8u64]) == "нет ID3"
+    assert status_label(true, ts[6u64]) == "Не поддерживается" && track_chip(true, ts[6u64]) == "не MP3"
     // Untagged rows fall back to the file name
-    assert display_title(ts[7u64]) == "1. Yeat - Lil Krazy.mp3"
-    assert display_title(ts[8u64]) == "No Tags.mp3"
-    assert display_title(ts[3u64]) == "Жучий флекс"
+    assert display_title(true, ts[7u64]) == "1. Yeat - Lil Krazy.mp3"
+    assert display_title(true, ts[8u64]) == "No Tags.mp3"
+    assert display_title(true, ts[3u64]) == "Жучий флекс"
     // Frame hints are case-insensitive and cover ID3 + Vorbis keys
-    assert frame_hint("TDRC") == "Год" && frame_hint("DATE") == "Год" && frame_hint("date") == "Год"
-    assert frame_hint("MUSICBRAINZ_ALBUMID") == "ID альбома" && frame_hint("musicbrainz_albumid") == "ID альбома"
-    assert frame_hint("TXXX:MusicBrainz Album Id") == "ID альбома"
-    assert frame_hint("TPE1") == "Исполнитель" && frame_hint("artist") == "Исполнитель" && frame_hint("ARTIST") == "Исполнитель"
-    assert frame_hint("TPE2") == "Альбомный исполнитель" && frame_hint("albumartist") == "Альбомный исполнитель"
-    assert frame_hint("album") == "Альбом" && frame_hint("title") == "Название"
-    assert frame_hint("tracknumber") == "Номер трека" && frame_hint("discnumber") == "Диск"
-    assert frame_hint("WEIRD_KEY") == "Тег"
+    assert frame_hint(true, "TDRC") == "Год" && frame_hint(true, "DATE") == "Год" && frame_hint(true, "date") == "Год"
+    assert frame_hint(true, "MUSICBRAINZ_ALBUMID") == "ID альбома" && frame_hint(true, "musicbrainz_albumid") == "ID альбома"
+    assert frame_hint(true, "TXXX:MusicBrainz Album Id") == "ID альбома"
+    assert frame_hint(true, "TPE1") == "Исполнитель" && frame_hint(true, "artist") == "Исполнитель" && frame_hint(true, "ARTIST") == "Исполнитель"
+    assert frame_hint(true, "TPE2") == "Альбомный исполнитель" && frame_hint(true, "albumartist") == "Альбомный исполнитель"
+    assert frame_hint(true, "album") == "Альбом" && frame_hint(true, "title") == "Название"
+    assert frame_hint(true, "tracknumber") == "Номер трека" && frame_hint(true, "discnumber") == "Диск"
+    assert frame_hint(true, "WEIRD_KEY") == "Тег"
     // Issue labels
-    assert issue_label("mb_id_missing") == "Нет MusicBrainz Album Id"
-    assert issue_label("mb_id_mismatch") == "MusicBrainz Album Id не совпадает с каноническим"
-    assert issue_label("date_non_year") == "Год записан не в формате ГГГГ"
-    assert issue_label("artist_needs_norm") == "Исполнитель с тесным слэшем или feat."
-    assert std.text.contains(issue_label("album_empty"), "Singles")
-    assert std.text.contains(issue_label("title_empty"), "имени файла")
-    assert std.text.contains(issue_label("title_leading_number"), "Номер трека")
-    assert std.text.contains(issue_label("disc_empty"), "1/1")
-    assert issue_label("spam_meta") == "Спам или лишние пробелы в тегах"
-    assert issue_label("spam_url") == "Спам-ссылка в тегах"
-    assert issue_label("missing_album_artist") == "Не указан Album Artist"
-    assert issue_label("unknown_code") == "unknown_code"
+    assert issue_label(true, "mb_id_missing") == "Нет MusicBrainz Album Id"
+    assert issue_label(true, "mb_id_mismatch") == "MusicBrainz Album Id не совпадает с каноническим"
+    assert issue_label(true, "date_non_year") == "Год записан не в формате ГГГГ"
+    assert issue_label(true, "artist_needs_norm") == "Исполнитель с тесным слэшем или feat."
+    assert std.text.contains(issue_label(true, "album_empty"), "Singles")
+    assert std.text.contains(issue_label(true, "title_empty"), "имени файла")
+    assert std.text.contains(issue_label(true, "title_leading_number"), "Номер трека")
+    assert std.text.contains(issue_label(true, "disc_empty"), "1/1")
+    assert issue_label(true, "spam_meta") == "Спам или лишние пробелы в тегах"
+    assert issue_label(true, "spam_url") == "Спам-ссылка в тегах"
+    assert issue_label(true, "missing_album_artist") == "Не указан Album Artist"
+    assert issue_label(true, "unknown_code") == "unknown_code"
     // Warning labels
-    assert warning_label("missing_year") == "Нет года — не восстанавливается"
-    assert std.text.contains(warning_label("date_non_year"), "Год не распознан")
-    assert std.text.contains(warning_label("track_total_present"), "n/total")
-    assert std.text.contains(warning_label("tpe2_collab"), "Album Artist")
-    assert std.text.contains(warning_label("spam_url"), "vk.com")
-    assert warning_label("missing_artist") == "Не указан исполнитель"
-    assert warning_label("missing_album_artist") == "Не указан Album Artist"
-    assert warning_label("missing_title") == "Не указано название"
-    assert warning_label("zzz") == "zzz"
-    assert warning_short("missing_year") == "нет года"
-    assert warning_short("track_total_present") == "трек n/total"
+    assert warning_label(true, "missing_year") == "Нет года — не восстанавливается"
+    assert std.text.contains(warning_label(true, "date_non_year"), "Год не распознан")
+    assert std.text.contains(warning_label(true, "track_total_present"), "n/total")
+    assert std.text.contains(warning_label(true, "tpe2_collab"), "Album Artist")
+    assert std.text.contains(warning_label(true, "spam_url"), "vk.com")
+    assert warning_label(true, "missing_artist") == "Не указан исполнитель"
+    assert warning_label(true, "missing_album_artist") == "Не указан Album Artist"
+    assert warning_label(true, "missing_title") == "Не указано название"
+    assert warning_label(true, "zzz") == "zzz"
+    assert warning_short(true, "missing_year") == "нет года"
+    assert warning_short(true, "track_total_present") == "трек n/total"
     // Error hints
-    assert error_label("empty file") == "Файл пустой (0 байт)"
-    assert std.text.contains(error_label("not a FLAC file (missing fLaC magic)"), "fLaC")
-    assert error_label("missing VORBIS_COMMENT block") == "Нет блока VORBIS_COMMENT"
-    assert error_label("some unknown error") == "some unknown error"
-    assert error_label("") == "Причина не указана"
+    assert error_label(true, "empty file") == "Файл пустой (0 байт)"
+    assert std.text.contains(error_label(true, "not a FLAC file (missing fLaC magic)"), "fLaC")
+    assert error_label(true, "missing VORBIS_COMMENT block") == "Нет блока VORBIS_COMMENT"
+    assert error_label(true, "some unknown error") == "some unknown error"
+    assert error_label(true, "") == "Причина не указана"
 }
 
 test "counts: sample report totals, formats, top warning" {
@@ -468,7 +468,7 @@ test "tabs and search filter the sample report" {
 }
 
 test "fresh scan selects the first fixable track and scrolls to it" {
-    let base = App.new(DEFAULT_PATH)
+    let base = App.new(DEFAULT_PATH, true)
     assert base.mode is Mode.Empty && base.tracks.len() == 0u64
     let rep = gt_sample()
     scan_done(mut base, move rep, gt_backup())
@@ -490,7 +490,7 @@ test "fresh scan selects the first fixable track and scrolls to it" {
     ts.push(move fx)
     let sm: Vec<library_guard.Count> = Vec.new()
     let rep2 = gt_report(move ts, move sm)
-    let s2 = App.new("C:\\x")
+    let s2 = App.new("C:\\x", true)
     scan_done(mut s2, move rep2, "C:\\b")
     assert s2.selected == .Some(3u64)
     assert s2.scroll_y == 3.0 * ROW_H
@@ -1004,7 +1004,7 @@ test "Escape, scrim click and dialog buttons via real pointer events" {
 }
 
 test "empty state invites to scan; clicking the button shows Scanning and sets pending" {
-    let s = App.new(DEFAULT_PATH)
+    let s = App.new(DEFAULT_PATH, true)
     let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
     let _ = gt_step(mut w, s)
     let hero = frame_id().child("empty").child("hero")
@@ -1030,7 +1030,7 @@ test "empty state invites to scan; clicking the button shows Scanning and sets p
 }
 
 test "scan error state shows a readable banner, retry button and focus-path action" {
-    let s = App.new("C:\\nope")
+    let s = App.new("C:\\nope", true)
     let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
     let _ = gt_step(mut w, s)
     gt_activate(mut w, mut s, frame_id().child("empty").child("hero").child("empty_scan"))
@@ -1150,7 +1150,7 @@ test "counts, labels and rendering stay consistent on the real fixture folders (
                 for i in 0..rep.tracks.len() {
                     if rep.tracks[i].format == "flac" && rep.tracks[i].status == "unreadable" {
                         has_bad_flac = true
-                        assert std.text.contains(format_chip(rep.tracks[i]), "FLAC · не читается")
+                        assert std.text.contains(format_chip(true, rep.tracks[i]), "FLAC · не читается")
                     }
                 }
                 assert has_bad_flac
@@ -1170,12 +1170,12 @@ test "counts, labels and rendering stay consistent on the real fixture folders (
                 // All 11 fixtures are FLAC: format chip is FLAC · Vorbis or an error variant.
                 for i in 0..rep.tracks.len() {
                     let t = rep.tracks[i]
-                    let chip = format_chip(t)
+                    let chip = format_chip(true, t)
                     assert chip == "FLAC · Vorbis" || std.text.contains(chip, "FLAC · не ")
                     assert t.format == "flac"
                 }
                 // Build a GUI app from the real fixture report and render a FLAC fixable track.
-                let s = App.new("fixtures/flac_library")
+                let s = App.new("fixtures/flac_library", true)
                 let copy = rep.clone()
                 scan_done(mut s, move copy, "C:\\backup-fixture")
                 assert s.mode is Mode.Ready
@@ -1186,7 +1186,7 @@ test "counts, labels and rendering stay consistent on the real fixture folders (
                     let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
                     let _ = gt_step(mut w, s)
                     assert gt_text(w, detail_content_id().child("path_card").child("path_head").child("version").child("label")) == "FLAC · Vorbis"
-                    assert gt_text(w, apply_id()) == "Применить ${s.counts.fixable_changes} ${changes_word(s.counts.fixable_changes)}…"
+                    assert gt_text(w, apply_id()) == "Применить ${s.counts.fixable_changes} ${changes_word(true, s.counts.fixable_changes)}…"
                     assert std.text.contains(gt_text(w, safety_text_id()), "PICTURE")
                 }
             }
@@ -1194,4 +1194,33 @@ test "counts, labels and rendering stay consistent on the real fixture folders (
         }
         assert checked
     }
+}
+
+test "English is the default and Russian is opt-in" {
+    let opts = parse_launch([])
+    assert !opts.ru && opts.error == ""
+    let russian = parse_launch(["--lang", "ru", "--library", "Music"])
+    assert russian.ru && russian.path == "Music" && russian.error == ""
+    assert parse_launch(["--lang=ru"]).ru
+    assert !parse_launch(["--lang=en"]).ru
+    assert parse_launch(["--lang"]).error != ""
+    assert parse_launch(["--lang=fr"]).error != ""
+    assert changes_word(false, 1u64) == "change"
+    assert changes_word(false, 21u64) == "changes"
+    assert files_in_word(false, 1u64) == "file"
+    assert files_in_word(false, 0u64) == "files"
+    assert errors_word(false, 11u64) == "errors"
+    assert frame_hint(false, "albumartist") == "Album artist"
+    let s = App.new(opts.path, opts.ru)
+    let w = ui.Scene.open<Msg>(128u64, 1180.0, 760.0)
+    let _ = gt_step(mut w, s)
+    assert gt_text(w, scan_id()) == "Scan"
+    gt_activate(mut w, mut s, frame_id().child("empty").child("hero").child("empty_scan"))
+    let _ = gt_refresh(mut w, s)
+    assert gt_text(w, scan_id().child("label")) == "Scanning…"
+    let rep = gt_sample()
+    scan_done(mut s, move rep, gt_backup())
+    let _ = gt_refresh(mut w, s)
+    assert gt_text(w, apply_id()) == "Apply 7 changes…"
+    assert confirm_label(s) == "Apply 7 changes"
 }

@@ -1,5 +1,5 @@
 /// GUI-side helpers over the core report types (`ScanReport`, `TrackReport`, `FixReport`):
-/// derived counters, tab/search filtering and Russian labels. No `ui` types and no I/O here.
+/// derived counters, tab/search filtering and localized labels. No `ui` types and no I/O here.
 namespace library_guard.gui
 
 @derive(Copy, Eq) pub enum Tab { All, Fixable, Warnings, Broken }
@@ -29,6 +29,7 @@ pub const DEFAULT_PATH: str = r"Q:\music\library"
 
 /// Launch options parsed from argv: `--library <dir>` / `--library=<dir>`.
 pub struct Launch {
+    pub ru: bool = false
     pub path: str = r"Q:\music\library"
     pub error: str = ""
     pub help: bool = false
@@ -38,16 +39,29 @@ pub fn parse_launch(args: Vec<str>) -> Launch {
     let path = DEFAULT_PATH.clone()
     let error = ""
     let help = false
+    let ru = false
     let i: u64 = 0u64
     while i < args.len() {
         let a = args[i].clone()
         if a == "--help" || a == "-h" {
             help = true
+        } else if a == "--lang" || a.starts_with("--lang=") {
+            let value = ""
+            if a == "--lang" {
+                if i + 1u64 < args.len() {
+                    i += 1u64
+                    value = args[i].clone()
+                }
+            } else {
+                value = a[7u64..].clone()
+            }
+            if value != "ru" && value != "en" { error = "--lang expects en or ru" }
+            ru = value == "ru"
         } else if a == "--library" {
             if i + 1u64 >= args.len() {
-                error = "параметр --library требует путь к папке"
+                error = "--library requires a folder path"
             } else if args[i + 1u64].len() == 0u64 {
-                error = "параметр --library требует непустой путь"
+                error = "--library requires a non-empty path"
             } else {
                 i += 1u64
                 path = args[i].clone()
@@ -55,20 +69,20 @@ pub fn parse_launch(args: Vec<str>) -> Launch {
         } else if a.starts_with("--library=") {
             let value = a[10u64..].clone()
             if value.len() == 0u64 {
-                error = "параметр --library требует непустой путь"
+                error = "--library requires a non-empty path"
             } else {
                 path = value
             }
         } else if a.starts_with("--") {
-            error = "неизвестный параметр: ${a}"
+            error = "Unknown option: ${a}"
         }
         i += 1u64
     }
-    Launch { path: path, error: error, help: help }
+    Launch { ru: ru, path: path, error: error, help: help }
 }
 
 pub fn launch_usage() -> str {
-    "library-guard-gui [--library <dir>]\n\n  --library <dir>  папка библиотеки для сканирования (по умолчанию Q:\\music\\library)\n  --help           эта справка\n"
+    "library-guard-gui [--library <dir>] [--lang en|ru]\n\n  --library <dir>  Library folder (default Q:\\music\\library)\n  --lang en|ru     Interface language (default en)\n  --help           Show this help\n"
 }
 
 // ---------------------------------------------------------------------------
@@ -103,14 +117,24 @@ pub fn plural(n: u64, one: str, few: str, many: str) -> str {
     many.clone()
 }
 
-pub fn files_word(n: u64) -> str { plural(n, "файл", "файла", "файлов") }
+pub fn files_word(ru: bool, n: u64) -> str {
+    if ru { return plural(n, "файл", "файла", "файлов") }
+    if n == 1u64 { "file" } else { "files" }
+}
 /// "в N файлах" / "в 1 файле" (prepositional case after «в»).
-pub fn files_in_word(n: u64) -> str {
+pub fn files_in_word(ru: bool, n: u64) -> str {
+    if !ru { return files_word(ru, n) }
     if n % 10u64 == 1u64 && n % 100u64 != 11u64 { return "файле" }
     "файлах"
 }
-pub fn changes_word(n: u64) -> str { plural(n, "правка", "правки", "правок") }
-pub fn errors_word(n: u64) -> str { plural(n, "ошибка", "ошибки", "ошибок") }
+pub fn changes_word(ru: bool, n: u64) -> str {
+    if ru { return plural(n, "правка", "правки", "правок") }
+    if n == 1u64 { "change" } else { "changes" }
+}
+pub fn errors_word(ru: bool, n: u64) -> str {
+    if ru { return plural(n, "ошибка", "ошибки", "ошибок") }
+    if n == 1u64 { "error" } else { "errors" }
+}
 
 // ---------------------------------------------------------------------------
 // Counts, tabs and search
@@ -160,12 +184,12 @@ pub fn count_tracks(tracks: Vec<library_guard.TrackReport>, summary: Vec<library
     c
 }
 
-pub fn tab_title(tab: Tab) -> str {
+pub fn tab_title(ru: bool, tab: Tab) -> str {
     match tab {
-        Tab.All => "Все"
-        Tab.Fixable => "Можно исправить"
-        Tab.Warnings => "Предупреждения"
-        Tab.Broken => "Битые"
+        Tab.All => if ru { "Все" } else { "All" }
+        Tab.Fixable => if ru { "Можно исправить" } else { "Fixable" }
+        Tab.Warnings => if ru { "Предупреждения" } else { "Warnings" }
+        Tab.Broken => if ru { "Битые" } else { "Broken" }
     }
 }
 
@@ -223,7 +247,7 @@ pub fn visible_tracks(tracks: Vec<library_guard.TrackReport>, tab: Tab, query: s
 // Russian labels for statuses, issues, warnings, formats and frames
 
 /// Title for rows/detail; untagged or unreadable files fall back to the file name from `path`.
-pub fn display_title(t: library_guard.TrackReport) -> str {
+pub fn display_title(ru: bool, t: library_guard.TrackReport) -> str {
     if t.title.len() > 0u64 { return t.title.clone() }
     let bytes: [u8] = t.path
     let start: u64 = 0u64
@@ -234,40 +258,40 @@ pub fn display_title(t: library_guard.TrackReport) -> str {
     }
     if start < bytes.len() { return t.path[start..].clone() }
     if t.path.len() > 0u64 { return t.path.clone() }
-    "Без названия"
+    if ru { "Без названия" } else { "Untitled" }
 }
 
-pub fn track_chip(t: library_guard.TrackReport) -> str {
+pub fn track_chip(ru: bool, t: library_guard.TrackReport) -> str {
     if t.status == "ok" {
-        if t.warnings.len() > 0u64 { return "${t.warnings.len()} предупр." }
-        return "ОК"
+        if t.warnings.len() > 0u64 { return if ru { "${t.warnings.len()} предупр." } else { "${t.warnings.len()} warn." } }
+        return if ru { "ОК" } else { "OK" }
     }
-    if t.status == "fixable" { return "${t.changes.len()} ${changes_word(t.changes.len())}" }
-    if t.status == "unreadable" { return "битый" }
-    if t.status == "no_id3" { return "нет ID3" }
-    if t.status == "unsupported" { return "не MP3" }
+    if t.status == "fixable" { return "${t.changes.len()} ${changes_word(ru, t.changes.len())}" }
+    if t.status == "unreadable" { return if ru { "битый" } else { "Broken" } }
+    if t.status == "no_id3" { return if ru { "нет ID3" } else { "No ID3" } }
+    if t.status == "unsupported" { return if ru { "не MP3" } else { "Unsupported" } }
     t.status.clone()
 }
 
 /// Long status label for the detail header chip.
-pub fn status_label(t: library_guard.TrackReport) -> str {
+pub fn status_label(ru: bool, t: library_guard.TrackReport) -> str {
     if t.status == "ok" {
-        if t.warnings.len() > 0u64 { return "В порядке · есть замечания" }
-        return "В порядке"
+        if t.warnings.len() > 0u64 { return if ru { "В порядке · есть замечания" } else { "OK · warnings" } }
+        return if ru { "В порядке" } else { "OK" }
     }
-    if t.status == "fixable" { return "Можно исправить" }
-    if t.status == "unreadable" { return "Битый файл" }
-    if t.status == "no_id3" { return "Нет ID3-тега" }
-    if t.status == "unsupported" { return "Не поддерживается" }
+    if t.status == "fixable" { return if ru { "Можно исправить" } else { "Fixable" } }
+    if t.status == "unreadable" { return if ru { "Битый файл" } else { "Broken file" } }
+    if t.status == "no_id3" { return if ru { "Нет ID3-тега" } else { "No ID3 tag" } }
+    if t.status == "unsupported" { return if ru { "Не поддерживается" } else { "Unsupported" } }
     t.status.clone()
 }
 
 /// Format + container chip in the detail path card: `MP3 · ID3v2.4`, `FLAC · Vorbis`, or the error state.
-pub fn format_chip(t: library_guard.TrackReport) -> str {
+pub fn format_chip(ru: bool, t: library_guard.TrackReport) -> str {
     let fmt = if t.format == "flac" { "FLAC" } else if t.format == "mp3" { "MP3" } else { t.format.clone() }
-    if t.status == "unreadable" { return "${fmt} · не читается" }
-    if t.status == "unsupported" { return "${fmt} · не поддерживается" }
-    if t.status == "no_id3" { return "${fmt} · нет ID3" }
+    if t.status == "unreadable" { return if ru { "${fmt} · не читается" } else { "${fmt} · unreadable" } }
+    if t.status == "unsupported" { return if ru { "${fmt} · не поддерживается" } else { "${fmt} · unsupported" } }
+    if t.status == "no_id3" { return if ru { "${fmt} · нет ID3" } else { "${fmt} · no ID3" } }
     if t.format == "flac" { return "FLAC · Vorbis" }
     if t.id3_version == "2.4" { return "MP3 · ID3v2.4" }
     if t.id3_version == "2.3" { return "MP3 · ID3v2.3" }
@@ -275,89 +299,89 @@ pub fn format_chip(t: library_guard.TrackReport) -> str {
     "MP3"
 }
 
-/// Human Russian text for an issue code.
-pub fn issue_label(code: str) -> str {
+/// Localized text for an issue code.
+pub fn issue_label(ru: bool, code: str) -> str {
     match code {
-        "mb_id_missing" => "Нет MusicBrainz Album Id"
-        "mb_id_mismatch" => "MusicBrainz Album Id не совпадает с каноническим"
-        "date_non_year" => "Год записан не в формате ГГГГ"
-        "artist_needs_norm" => "Исполнитель с тесным слэшем или feat."
-        "album_empty" => "Пустой альбом — будет «Singles»"
-        "title_empty" => "Пустое название — берётся из имени файла"
-        "title_leading_number" => "Номер трека в начале названия"
-        "disc_empty" => "Не указан номер диска — будет «1/1»"
-        "spam_meta" => "Спам или лишние пробелы в тегах"
-        "spam_url" => "Спам-ссылка в тегах"
-        "missing_album_artist" => "Не указан Album Artist"
+        "mb_id_missing" => if ru { "Нет MusicBrainz Album Id" } else { "Missing MusicBrainz album ID" }
+        "mb_id_mismatch" => if ru { "MusicBrainz Album Id не совпадает с каноническим" } else { "MusicBrainz album ID differs from the canonical ID" }
+        "date_non_year" => if ru { "Год записан не в формате ГГГГ" } else { "Year is not in YYYY format" }
+        "artist_needs_norm" => if ru { "Исполнитель с тесным слэшем или feat." } else { "Artist uses an unspaced slash or feat." }
+        "album_empty" => if ru { "Пустой альбом — будет «Singles»" } else { "Empty album will be set to Singles" }
+        "title_empty" => if ru { "Пустое название — берётся из имени файла" } else { "Missing title will come from the filename" }
+        "title_leading_number" => if ru { "Номер трека в начале названия" } else { "Title starts with a track number" }
+        "disc_empty" => if ru { "Не указан номер диска — будет «1/1»" } else { "Missing disc number will be set to 1/1" }
+        "spam_meta" => if ru { "Спам или лишние пробелы в тегах" } else { "Spam or extra spaces in tags" }
+        "spam_url" => if ru { "Спам-ссылка в тегах" } else { "Spam link in tags" }
+        "missing_album_artist" => if ru { "Не указан Album Artist" } else { "Missing album artist" }
         _ => code.clone()
     }
 }
 
-/// Human Russian text for a warning code.
-pub fn warning_label(code: str) -> str {
+/// Localized text for a warning code.
+pub fn warning_label(ru: bool, code: str) -> str {
     match code {
-        "missing_year" => "Нет года — не восстанавливается"
-        "date_non_year" => "Год не распознан — не исправляется автоматически"
-        "track_total_present" => "Номер трека в формате n/total — не меняется"
-        "tpe2_collab" => "Коллаборация в Album Artist — не меняется"
-        "spam_url" => "Ссылка vk.com в тегах — только предупреждение"
-        "missing_artist" => "Не указан исполнитель"
-        "missing_album_artist" => "Не указан Album Artist"
-        "missing_title" => "Не указано название"
-        "id3v1_present" => "Есть устаревший ID3v1 — не трогается"
+        "missing_year" => if ru { "Нет года — не восстанавливается" } else { "Missing year · left blank" }
+        "date_non_year" => if ru { "Год не распознан — не исправляется автоматически" } else { "Unrecognized year · left unchanged" }
+        "track_total_present" => if ru { "Номер трека в формате n/total — не меняется" } else { "Track number includes total · left unchanged" }
+        "tpe2_collab" => if ru { "Коллаборация в Album Artist — не меняется" } else { "Multiple album artists · left unchanged" }
+        "spam_url" => if ru { "Ссылка vk.com в тегах — только предупреждение" } else { "vk.com link in tags · warning only" }
+        "missing_artist" => if ru { "Не указан исполнитель" } else { "Missing artist" }
+        "missing_album_artist" => if ru { "Не указан Album Artist" } else { "Missing album artist" }
+        "missing_title" => if ru { "Не указано название" } else { "Missing title" }
+        "id3v1_present" => if ru { "Есть устаревший ID3v1 — не трогается" } else { "Legacy ID3v1 tag · left unchanged" }
         _ => code.clone()
     }
 }
 
 /// Compact warning name for the summary card subtitle.
-pub fn warning_short(code: str) -> str {
+pub fn warning_short(ru: bool, code: str) -> str {
     match code {
-        "missing_year" => "нет года"
-        "date_non_year" => "год не ГГГГ"
-        "track_total_present" => "трек n/total"
-        "tpe2_collab" => "коллаб в Album Artist"
-        "spam_url" => "спам-ссылки"
-        "missing_artist" => "нет исполнителя"
-        "missing_album_artist" => "нет Album Artist"
-        "missing_title" => "нет названия"
+        "missing_year" => if ru { "нет года" } else { "no year" }
+        "date_non_year" => if ru { "год не ГГГГ" } else { "invalid year" }
+        "track_total_present" => if ru { "трек n/total" } else { "track n/total" }
+        "tpe2_collab" => if ru { "коллаб в Album Artist" } else { "multiple album artists" }
+        "spam_url" => if ru { "спам-ссылки" } else { "spam links" }
+        "missing_artist" => if ru { "нет исполнителя" } else { "no artist" }
+        "missing_album_artist" => if ru { "нет Album Artist" } else { "no album artist" }
+        "missing_title" => if ru { "нет названия" } else { "no title" }
         "id3v1_present" => "ID3v1"
         _ => code.clone()
     }
 }
 
-/// Human Russian explanation of an ID3 frame or Vorbis comment key (case-insensitive).
-pub fn frame_hint(frame: str) -> str {
+/// Localized explanation of an ID3 frame or Vorbis comment key (case-insensitive).
+pub fn frame_hint(ru: bool, frame: str) -> str {
     let f = std.text.lower(frame)
     match f {
-        "tpe1" | "artist" => "Исполнитель"
-        "tpe2" | "albumartist" => "Альбомный исполнитель"
-        "talb" | "album" => "Альбом"
-        "tit2" | "title" => "Название"
-        "trck" | "tracknumber" => "Номер трека"
-        "tpos" | "discnumber" => "Диск"
-        "tdrc" | "date" | "year" | "tyer" => "Год"
-        "txxx:musicbrainz album id" | "musicbrainz_albumid" | "musicbrainz album id" => "ID альбома"
-        _ => "Тег"
+        "tpe1" | "artist" => if ru { "Исполнитель" } else { "Artist" }
+        "tpe2" | "albumartist" => if ru { "Альбомный исполнитель" } else { "Album artist" }
+        "talb" | "album" => if ru { "Альбом" } else { "Album" }
+        "tit2" | "title" => if ru { "Название" } else { "Title" }
+        "trck" | "tracknumber" => if ru { "Номер трека" } else { "Track number" }
+        "tpos" | "discnumber" => if ru { "Диск" } else { "Disc" }
+        "tdrc" | "date" | "year" | "tyer" => if ru { "Год" } else { "Year" }
+        "txxx:musicbrainz album id" | "musicbrainz_albumid" | "musicbrainz album id" => if ru { "ID альбома" } else { "Album ID" }
+        _ => if ru { "Тег" } else { "Tag" }
     }
 }
 
-/// Russian explanation for core `TrackReport.error` strings; unknown messages pass through.
-pub fn error_label(err: str) -> str {
+/// Localized explanation for core `TrackReport.error` strings; unknown messages pass through.
+pub fn error_label(ru: bool, err: str) -> str {
     match err {
-        "" => "Причина не указана"
-        "empty file" => "Файл пустой (0 байт)"
-        "not an MP3/ID3v2 file" => "Внутри не MP3/ID3v2 (например, текст LRC)"
-        "missing ID3v2 tag" => "В файле нет ID3v2-тега"
-        "truncated ID3 header" => "Обрезанный заголовок ID3"
-        "file too small" => "Файл слишком мал для ID3"
-        "not a regular file" => "Это не обычный файл"
-        "not a FLAC file (missing fLaC magic)" => "Это не FLAC: нет сигнатуры fLaC"
-        "truncated metadata block header" => "Обрезанный заголовок метаданных FLAC"
-        "metadata block overruns file" => "Блок метаданных выходит за размер файла"
-        "missing VORBIS_COMMENT block" => "Нет блока VORBIS_COMMENT"
-        "STREAMINFO must be the first block" => "STREAMINFO должен быть первым блоком"
-        "STREAMINFO must be 34 bytes" => "STREAMINFO должен занимать 34 байта"
-        "invalid metadata block type 127" => "Недопустимый тип блока метаданных"
+        "" => if ru { "Причина не указана" } else { "No reason given" }
+        "empty file" => if ru { "Файл пустой (0 байт)" } else { "Empty file (0 bytes)" }
+        "not an MP3/ID3v2 file" => if ru { "Внутри не MP3/ID3v2 (например, текст LRC)" } else { "Not an MP3/ID3v2 file (possibly LRC text)" }
+        "missing ID3v2 tag" => if ru { "В файле нет ID3v2-тега" } else { "Missing ID3v2 tag" }
+        "truncated ID3 header" => if ru { "Обрезанный заголовок ID3" } else { "Truncated ID3 header" }
+        "file too small" => if ru { "Файл слишком мал для ID3" } else { "File too small for ID3" }
+        "not a regular file" => if ru { "Это не обычный файл" } else { "Not a regular file" }
+        "not a FLAC file (missing fLaC magic)" => if ru { "Это не FLAC: нет сигнатуры fLaC" } else { "Missing FLAC signature (fLaC)" }
+        "truncated metadata block header" => if ru { "Обрезанный заголовок метаданных FLAC" } else { "Truncated FLAC metadata header" }
+        "metadata block overruns file" => if ru { "Блок метаданных выходит за размер файла" } else { "Metadata block extends beyond the file" }
+        "missing VORBIS_COMMENT block" => if ru { "Нет блока VORBIS_COMMENT" } else { "Missing VORBIS_COMMENT block" }
+        "STREAMINFO must be the first block" => if ru { "STREAMINFO должен быть первым блоком" } else { "STREAMINFO must be the first block" }
+        "STREAMINFO must be 34 bytes" => if ru { "STREAMINFO должен занимать 34 байта" } else { "STREAMINFO must be 34 bytes" }
+        "invalid metadata block type 127" => if ru { "Недопустимый тип блока метаданных" } else { "Invalid metadata block type" }
         _ => err.clone()
     }
 }
